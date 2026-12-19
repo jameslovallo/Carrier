@@ -94,6 +94,16 @@ class CredentialStore(private val context: Context) {
         }
     }
 
+    suspend fun clearCredentials() {
+        context.credentialDataStore.edit { prefs ->
+            prefs.remove(keyServerUrl)
+            prefs.remove(keyUsername)
+            prefs.remove(keyEncryptedPassword)
+            prefs.remove(keyEncryptedToken)
+            prefs.remove(keyLastSync)
+        }
+    }
+
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null)

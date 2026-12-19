@@ -9,6 +9,7 @@ import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -57,6 +58,40 @@ data class GReaderEnclosure(
 @JsonClass(generateAdapter = true)
 data class GReaderVisual(val url: String? = null)
 
+@JsonClass(generateAdapter = true)
+data class GReaderSubscriptionListResponse(
+    val subscriptions: List<GReaderSubscription> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class GReaderSubscription(
+    val id: String = "",
+    val title: String? = null,
+    val url: String? = null,
+    val htmlUrl: String? = null,
+    val iconUrl: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class GReaderUnreadCountResponse(
+    val unreadcounts: List<GReaderUnreadCount> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class GReaderUnreadCount(
+    val id: String = "",
+    val count: Int = 0,
+)
+
+data class RemoteSubscription(
+    val id: String,
+    val title: String,
+    val url: String,
+    val htmlUrl: String,
+    val iconUrl: String?,
+    val unreadCount: Int,
+)
+
 data class RemoteArticle(
     val id: String,
     val title: String,
@@ -84,6 +119,8 @@ class FreshRssClient(
         .build()
 
     private val streamAdapter = moshi.adapter(GReaderStreamResponse::class.java)
+    private val subscriptionListAdapter = moshi.adapter(GReaderSubscriptionListResponse::class.java)
+    private val unreadCountAdapter = moshi.adapter(GReaderUnreadCountResponse::class.java)
 
     /**
      * Normalizes a user-provided FreshRSS base URL into its `/api/greader.php` root.
@@ -226,6 +263,247 @@ class FreshRssClient(
                 throw IOException("Failed to update article state (HTTP ${response.code})")
             }
         }
+    }
+
+    suspend fun fetchSubscriptions(
+        baseUrl: String,
+        authToken: String,
+    ): List<RemoteSubscription> = withContext(Dispatchers.IO) {
+        val serverRoot = baseUrl.removeSuffix("/api/greader.php").trimEnd('/')
+        val serverHttpUrl = serverRoot.toHttpUrlOrNull()
+
+        val subscriptions = fetchSubscriptionList(baseUrl, authToken)
+        val unreadCounts = runCatching { fetchUnreadCounts(baseUrl, authToken) }
+            .getOrDefault(emptyMap())
+
+        subscriptions.mapNotNull { sub ->
+            if (sub.id.isBlank()) return@mapNotNull null
+            val feedUrl = sub.url?.trim().orEmpty()
+            val htmlUrl = sub.htmlUrl?.trim().orEmpty()
+            val displayTitle = Jsoup.parse(sub.title.orEmpty()).text().trim()
+                .ifBlank { htmlUrl.toHttpUrlOrNull()?.host?.removePrefix("www.").orEmpty() }
+                .ifBlank { feedUrl.toHttpUrlOrNull()?.host?.removePrefix("www.").orEmpty() }
+                .ifBlank { "Subscription" }
+
+            val resolvedIcon = resolveSafeIconUrl(sub.iconUrl, serverHttpUrl)
+                ?: htmlUrl.toHttpUrlOrNull()?.let { parsed ->
+                    if (parsed.scheme == "http" || parsed.scheme == "https") {
+                        parsed.newBuilder().encodedPath("/favicon.ico").query(null).fragment(null).build().toString()
+                    } else {
+                        null
+                    }
+                }
+
+            RemoteSubscription(
+                id = sub.id,
+                title = displayTitle,
+                url = feedUrl,
+                htmlUrl = htmlUrl,
+                iconUrl = resolvedIcon,
+                unreadCount = unreadCounts[sub.id] ?: 0,
+            )
+        }.sortedBy { it.title.lowercase() }
+    }
+
+    suspend fun unsubscribe(
+        baseUrl: String,
+        authToken: String,
+        actionToken: String,
+        streamId: String,
+    ) = withContext(Dispatchers.IO) {
+        val body = FormBody.Builder()
+            .add("ac", "unsubscribe")
+            .add("s", streamId)
+            .add("T", actionToken)
+            .build()
+
+        val request = Request.Builder()
+            .url("$baseUrl/reader/api/0/subscription/edit")
+            .post(body)
+            .header("Authorization", "GoogleLogin auth=$authToken")
+            .header("User-Agent", USER_AGENT)
+            .build()
+
+        okHttpClient.newCall(request).execute().use { response ->
+            if (response.code == 401 || response.code == 403) {
+                throw FreshRssAuthException("Session expired.")
+            }
+            if (!response.isSuccessful) {
+                throw IOException("Failed to remove subscription (HTTP ${response.code})")
+            }
+        }
+    }
+
+    /**
+     * Attempts to resolve the FreshRSS server's web app manifest icon or HTML favicon.
+     * Falls back to `/favicon.ico` on the server origin if discoverable.
+     */
+    suspend fun discoverServerIconUrl(baseUrl: String): String? = withContext(Dispatchers.IO) {
+        val serverRoot = baseUrl.removeSuffix("/api/greader.php").trimEnd('/')
+        val rootHttpUrl = serverRoot.toHttpUrlOrNull() ?: return@withContext null
+        if (rootHttpUrl.scheme != "https" && rootHttpUrl.scheme != "http") return@withContext null
+
+        val originFavicon = rootHttpUrl.newBuilder()
+            .encodedPath("/favicon.ico")
+            .query(null)
+            .fragment(null)
+            .build()
+            .toString()
+
+        val htmlResult = runCatching {
+            val request = Request.Builder()
+                .url("$serverRoot/")
+                .get()
+                .header("User-Agent", USER_AGENT)
+                .build()
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val contentType = response.header("Content-Type").orEmpty()
+                if (!contentType.contains("html", ignoreCase = true)) return@use null
+                val finalUrl = response.request.url
+                val body = response.body?.string().orEmpty().take(128_000)
+                if (body.isBlank()) return@use null
+                finalUrl to body
+            }
+        }.getOrNull() ?: return@withContext originFavicon
+
+        val (pageUrl, html) = htmlResult
+        val doc = Jsoup.parse(html, pageUrl.toString())
+
+        // 1. Prefer Web App Manifest icon (highest resolution raster icon).
+        val manifestHref = doc.selectFirst("link[rel=manifest]")?.attr("href")?.trim()
+        val manifestUrl = manifestHref?.takeIf { it.isNotBlank() }?.let { pageUrl.resolve(it) }
+        if (manifestUrl != null && isSafeWebUrl(manifestUrl.toString())) {
+            val manifestIcon = runCatching {
+                val req = Request.Builder()
+                    .url(manifestUrl)
+                    .get()
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+                okHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val raw = resp.body?.string().orEmpty().take(64_000)
+                    pickBestManifestIcon(raw, manifestUrl)
+                }
+            }.getOrNull()
+            if (manifestIcon != null) return@withContext manifestIcon
+        }
+
+        // 2. HTML apple-touch-icon / icon / shortcut icon links.
+        val iconCandidates = doc.select("link[rel~=^(?i)(apple-touch-icon(-precomposed)?|icon|shortcut\\s+icon)$]")
+            .mapNotNull { el ->
+                val href = el.attr("href").trim()
+                if (href.isBlank()) return@mapNotNull null
+                val resolved = pageUrl.resolve(href)?.toString() ?: return@mapNotNull null
+                if (!isSafeWebUrl(resolved)) return@mapNotNull null
+                val sizeScore = parseIconSizeScore(el.attr("sizes"))
+                val rel = el.attr("rel").lowercase()
+                val type = el.attr("type").lowercase()
+                val isSvg = resolved.substringBefore('?').lowercase().endsWith(".svg") || type.contains("svg")
+                val relBoost = when {
+                    rel.contains("apple-touch-icon") -> 100
+                    rel.contains("icon") -> 10
+                    else -> 0
+                }
+                val svgPenalty = if (isSvg) -500 else 0
+                resolved to (sizeScore + relBoost + svgPenalty)
+            }
+            .sortedByDescending { it.second }
+
+        iconCandidates.firstOrNull { !it.first.substringBefore('?').lowercase().endsWith(".svg") }?.first
+            ?: originFavicon
+    }
+
+    private fun fetchSubscriptionList(
+        baseUrl: String,
+        authToken: String,
+    ): List<GReaderSubscription> {
+        val request = Request.Builder()
+            .url("$baseUrl/reader/api/0/subscription/list?output=json")
+            .get()
+            .header("Authorization", "GoogleLogin auth=$authToken")
+            .header("User-Agent", USER_AGENT)
+            .build()
+
+        okHttpClient.newCall(request).execute().use { response ->
+            if (response.code == 401 || response.code == 403) {
+                throw FreshRssAuthException("Session expired.")
+            }
+            if (!response.isSuccessful) {
+                throw IOException("Failed to fetch subscriptions (HTTP ${response.code})")
+            }
+            val body = response.body?.string().orEmpty()
+            return subscriptionListAdapter.fromJson(body)?.subscriptions.orEmpty()
+        }
+    }
+
+    private fun fetchUnreadCounts(
+        baseUrl: String,
+        authToken: String,
+    ): Map<String, Int> {
+        val request = Request.Builder()
+            .url("$baseUrl/reader/api/0/unread-count?output=json")
+            .get()
+            .header("Authorization", "GoogleLogin auth=$authToken")
+            .header("User-Agent", USER_AGENT)
+            .build()
+
+        okHttpClient.newCall(request).execute().use { response ->
+            if (response.code == 401 || response.code == 403) {
+                throw FreshRssAuthException("Session expired.")
+            }
+            if (!response.isSuccessful) return emptyMap()
+            val body = response.body?.string().orEmpty()
+            return unreadCountAdapter.fromJson(body)?.unreadcounts
+                ?.associate { it.id to it.count }
+                .orEmpty()
+        }
+    }
+
+    private fun pickBestManifestIcon(jsonText: String, manifestUrl: okhttp3.HttpUrl): String? {
+        if (jsonText.isBlank()) return null
+        val root = JSONObject(jsonText)
+        val icons = root.optJSONArray("icons") ?: return null
+        var bestUrl: String? = null
+        var bestScore = Int.MIN_VALUE
+        for (i in 0 until icons.length()) {
+            val item = icons.optJSONObject(i) ?: continue
+            val src = item.optString("src").trim()
+            if (src.isBlank()) continue
+            val resolved = manifestUrl.resolve(src)?.toString() ?: continue
+            if (!isSafeWebUrl(resolved)) continue
+            val type = item.optString("type").lowercase()
+            if (type.contains("svg") || resolved.substringBefore('?').lowercase().endsWith(".svg")) {
+                continue
+            }
+            val score = parseIconSizeScore(item.optString("sizes"))
+            if (score > bestScore) {
+                bestScore = score
+                bestUrl = resolved
+            }
+        }
+        return bestUrl
+    }
+
+    private fun parseIconSizeScore(sizes: String?): Int {
+        if (sizes.isNullOrBlank()) return 0
+        return sizes.split(' ')
+            .mapNotNull { token ->
+                val parts = token.lowercase().split('x')
+                if (parts.size == 2) parts[0].toIntOrNull() else null
+            }
+            .maxOrNull() ?: 0
+    }
+
+    private fun resolveSafeIconUrl(rawIconUrl: String?, serverBaseUrl: okhttp3.HttpUrl?): String? {
+        val trimmed = rawIconUrl?.trim().orEmpty()
+        if (trimmed.isBlank()) return null
+        val resolved = if (trimmed.contains("://")) {
+            trimmed
+        } else {
+            serverBaseUrl?.resolve(trimmed)?.toString()
+        }
+        return resolved?.takeIf { isSafeWebUrl(it) }
     }
 
     private fun fetchStream(

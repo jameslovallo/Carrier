@@ -50,6 +50,20 @@
     <string name="settings_error_missing_fields">Enter your server URL, username, and API password.</string>
     <string name="settings_error_auth">Authentication failed. Check your username and API password.</string>
     <string name="settings_error_network">Could not reach server: %1$s</string>
+    <string name="settings_logout_button">Log out</string>
+    <string name="settings_logout_dialog_title">Log out of FreshRSS?</string>
+    <string name="settings_logout_dialog_body">This will disconnect your account and remove cached articles from this device.</string>
+    <string name="settings_cancel">Cancel</string>
+    <string name="settings_subscriptions_title">Subscriptions</string>
+    <string name="settings_subscriptions_empty">No subscriptions found.</string>
+    <string name="settings_subscriptions_retry">Retry</string>
+    <string name="settings_unsubscribe_dialog_title">Remove subscription?</string>
+    <string name="settings_unsubscribe_dialog_body">Unsubscribe from %1$s on your FreshRSS server?</string>
+    <string name="settings_remove">Remove</string>
+    <string name="cd_server_icon">FreshRSS server icon</string>
+    <string name="cd_subscription_icon">%1$s icon</string>
+    <string name="cd_remove_subscription">Remove %1$s</string>
+    <string name="cd_unread_count">%1$d unread</string>
 
     <!-- Article Reader -->
     <string name="reader_loading">Loading full article…</string>

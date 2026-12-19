@@ -8,6 +8,7 @@ import com.example.data.parser.ArticleBlock
 import com.example.data.parser.ArticleContentParser
 import com.example.data.remote.FreshRssAuthException
 import com.example.data.remote.FreshRssClient
+import com.example.data.remote.RemoteSubscription
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -102,6 +103,54 @@ class ArticleRepository(
             SyncResult.Error(e.message ?: "Authentication failed.", isAuthError = true)
         } catch (e: Exception) {
             SyncResult.Error(e.message ?: "Connection failed.")
+        }
+    }
+
+    suspend fun logout() {
+        clearSessionKeepIds()
+        credentialStore.clearCredentials()
+        articleDao.deleteAll()
+    }
+
+    suspend fun discoverServerIconUrl(serverUrl: String): String? {
+        return runCatching {
+            val baseUrl = freshRssClient.normalizeApiBaseUrl(serverUrl)
+            freshRssClient.discoverServerIconUrl(baseUrl)
+        }.getOrNull()
+    }
+
+    suspend fun fetchSubscriptions(): Result<List<RemoteSubscription>> {
+        val creds = credentialStore.getCredentials()
+        if (!creds.isConfigured) return Result.success(emptyList())
+        return try {
+            val (baseUrl, authToken) = ensureAuthToken(creds)
+            val (_, subs) = executeWithReauth(creds, baseUrl, authToken) { activeToken ->
+                freshRssClient.fetchSubscriptions(baseUrl, activeToken)
+            }
+            Result.success(subs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unsubscribe(streamId: String): Result<Unit> {
+        val creds = credentialStore.getCredentials()
+        if (!creds.isConfigured) return Result.failure(IllegalStateException("Not connected."))
+        return try {
+            val (baseUrl, authToken) = ensureAuthToken(creds)
+            executeWithReauth(creds, baseUrl, authToken) { activeToken ->
+                val actionToken = freshRssClient.fetchActionToken(baseUrl, activeToken)
+                freshRssClient.unsubscribe(baseUrl, activeToken, actionToken, streamId)
+            }
+            // Refresh local feed cache so removed subscription's articles are reconciled with FreshRSS.
+            syncArticles()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
