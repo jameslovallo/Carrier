@@ -1,0 +1,548 @@
+package com.example.ui.feed
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.RssFeed
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.local.ArticleEntity
+import com.example.ui.components.RemoteArticleImage
+import com.example.ui.util.DateHeaderFormatter
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FeedScreen(
+    viewModel: FeedViewModel,
+    onOpenArticle: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val listState = rememberLazyListState()
+    val pullState = rememberPullToRefreshState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val headerHeightDp = with(density) { headerHeightPx.toDp() }.coerceAtLeast(statusBarTop + 76.dp)
+
+    // Dynamically compute the header title from the topmost visible article.
+    val currentHeaderTitle by remember(uiState.articles, context) {
+        derivedStateOf {
+            val topIndex = listState.firstVisibleItemIndex.coerceIn(
+                0,
+                (uiState.articles.size - 1).coerceAtLeast(0),
+            )
+            val topArticle = uiState.articles.getOrNull(topIndex)
+            DateHeaderFormatter.headerTitle(context, topArticle?.publishedAtMillis)
+        }
+    }
+
+    // Mark articles as read once they scroll completely above the viewport top.
+    val currentArticles by rememberUpdatedState(uiState.articles)
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { firstVisible ->
+                if (firstVisible <= 0) return@collect
+                val list = currentArticles
+                val endIndex = minOf(firstVisible, list.size)
+                for (index in 0 until endIndex) {
+                    val article = list[index]
+                    if (!article.isRead) {
+                        viewModel.markScrolledPastAsRead(article)
+                    }
+                }
+            }
+    }
+
+    LaunchedEffect(uiState.syncError) {
+        val message = uiState.syncError ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(
+            context.getString(R.string.feed_sync_error, message)
+        )
+        viewModel.clearError()
+    }
+
+    val backgroundColor = MaterialTheme.colorScheme.background
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = backgroundColor,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = navBarBottom + 12.dp),
+            )
+        },
+    ) { _ ->
+        Box(modifier = Modifier.fillMaxSize()) {
+            PullToRefreshBox(
+                isRefreshing = uiState.isRefreshing,
+                onRefresh = { viewModel.refresh(clearSessionRead = true) },
+                state = pullState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("feed_pull_refresh"),
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullState,
+                        isRefreshing = uiState.isRefreshing,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = headerHeightDp - 8.dp),
+                    )
+                },
+            ) {
+                when {
+                    uiState.hasLoadedInitialState && uiState.articles.isEmpty() && !uiState.isConfigured -> {
+                        EmptyFeedState(
+                            title = stringResource(R.string.feed_empty_unconfigured_title),
+                            subtitle = stringResource(R.string.feed_empty_unconfigured_subtitle),
+                            actionLabel = stringResource(R.string.feed_open_settings),
+                            onAction = onOpenSettings,
+                            topPadding = headerHeightDp,
+                            bottomPadding = navBarBottom,
+                        )
+                    }
+
+                    uiState.hasLoadedInitialState && uiState.articles.isEmpty() && uiState.isConfigured && !uiState.isRefreshing -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                top = headerHeightDp,
+                                bottom = navBarBottom + 32.dp,
+                            ),
+                        ) {
+                            item {
+                                EmptyFeedState(
+                                    title = stringResource(R.string.feed_empty_caught_up_title),
+                                    subtitle = stringResource(R.string.feed_empty_caught_up_subtitle),
+                                    actionLabel = null,
+                                    onAction = null,
+                                    topPadding = 40.dp,
+                                    bottomPadding = 0.dp,
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("article_list"),
+                            contentPadding = PaddingValues(
+                                top = headerHeightDp + 6.dp,
+                                bottom = navBarBottom + 44.dp,
+                                start = 20.dp,
+                                end = 20.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            items(
+                                items = uiState.articles,
+                                key = { it.id },
+                            ) { article ->
+                                val isSessionRead = !article.isSaved &&
+                                    article.id in uiState.sessionMarkedReadIds
+                                SwipeableArticleRow(
+                                    article = article,
+                                    isDimmed = isSessionRead,
+                                    onOpen = { onOpenArticle(article.id) },
+                                    onToggleSave = { viewModel.toggleSaved(article.id) },
+                                    modifier = Modifier
+                                        .widthIn(max = 640.dp)
+                                        .fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Always-visible top header with seamless matching background fade gradient.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .onSizeChanged { headerHeightPx = it.height }
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to backgroundColor,
+                                0.62f to backgroundColor.copy(alpha = 0.94f),
+                                0.84f to backgroundColor.copy(alpha = 0.68f),
+                                1.0f to Color.Transparent,
+                            )
+                        )
+                    )
+                    .padding(
+                        top = statusBarTop + 10.dp,
+                        bottom = 26.dp,
+                        start = 20.dp,
+                        end = 10.dp,
+                    ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 660.dp)
+                        .fillMaxWidth()
+                        .align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    AnimatedContent(
+                        targetState = currentHeaderTitle,
+                        transitionSpec = {
+                            (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+                                slideInVertically { it / 5 }) togetherWith
+                                (fadeOut(spring(stiffness = Spring.StiffnessMediumLow)) +
+                                    slideOutVertically { -it / 5 })
+                        },
+                        label = "header_date_title",
+                        modifier = Modifier.weight(1f),
+                    ) { title ->
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("feed_header_title"),
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = stringResource(R.string.cd_settings),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
+
+            // Subtle bottom fade so scrolling articles glide cleanly behind the system navigation bar.
+            if (navBarBottom > 0.dp) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(navBarBottom + 28.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Transparent,
+                                    0.55f to backgroundColor.copy(alpha = 0.72f),
+                                    1.0f to backgroundColor.copy(alpha = 0.96f),
+                                )
+                            )
+                        ),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeableArticleRow(
+    article: ArticleEntity,
+    isDimmed: Boolean,
+    onOpen: () -> Unit,
+    onToggleSave: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = LocalHapticFeedback.current
+    val currentOnToggleSave by rememberUpdatedState(onToggleSave)
+
+    val swipeState = rememberSwipeToDismissBoxState(
+        positionalThreshold = { totalDistance -> totalDistance * 0.25f },
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.StartToEnd) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                currentOnToggleSave()
+            }
+            // Always snap back into the same chronological feed.
+            false
+        },
+    )
+
+    SwipeToDismissBox(
+        state = swipeState,
+        modifier = modifier.testTag("article_card_${article.id}"),
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = false,
+        backgroundContent = {
+            val isTriggered = swipeState.targetValue == SwipeToDismissBoxValue.StartToEnd
+            val bgColor by animateColorAsState(
+                targetValue = if (isTriggered) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                label = "swipe_bg_color",
+            )
+            val contentColor by animateColorAsState(
+                targetValue = if (isTriggered) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                label = "swipe_content_color",
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(bgColor)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (article.isSaved) {
+                            Icons.Outlined.BookmarkBorder
+                        } else {
+                            Icons.Filled.Bookmark
+                        },
+                        contentDescription = stringResource(
+                            if (article.isSaved) R.string.cd_swipe_unpin else R.string.cd_swipe_save
+                        ),
+                        tint = contentColor,
+                    )
+                    Text(
+                        text = stringResource(
+                            if (article.isSaved) R.string.feed_action_unpin else R.string.feed_action_save
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = contentColor,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        },
+    ) {
+        ArticleCardContent(
+            article = article,
+            isDimmed = isDimmed,
+            onOpen = onOpen,
+        )
+    }
+}
+
+@Composable
+private fun ArticleCardContent(
+    article: ArticleEntity,
+    isDimmed: Boolean,
+    onOpen: () -> Unit,
+) {
+    val context = LocalContext.current
+    val alpha by animateFloatAsState(
+        targetValue = if (isDimmed) 0.65f else 1f,
+        label = "article_read_alpha",
+    )
+    val timeLabel = remember(article.publishedAtMillis, context) {
+        DateHeaderFormatter.compactTime(context, article.publishedAtMillis)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onOpen)
+            .alpha(alpha),
+    ) {
+        RemoteArticleImage(
+            imageUrl = article.imageUrl,
+            contentDescription = stringResource(R.string.cd_article_image),
+            cornerRadius = 24.dp,
+            aspectRatio = 16f / 10f,
+            bottomSpacing = 14.dp,
+        )
+
+        Text(
+            text = article.title,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (article.isSaved) {
+                Icon(
+                    imageVector = Icons.Filled.Bookmark,
+                    contentDescription = stringResource(R.string.cd_saved_badge),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+            }
+            Text(
+                text = "${article.publisher} · $timeLabel",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyFeedState(
+    title: String,
+    subtitle: String,
+    actionLabel: String?,
+    onAction: (() -> Unit)?,
+    topPadding: androidx.compose.ui.unit.Dp,
+    bottomPadding: androidx.compose.ui.unit.Dp,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(
+                top = topPadding + 48.dp,
+                bottom = bottomPadding + 32.dp,
+                start = 32.dp,
+                end = 32.dp,
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = RoundedCornerShape(28.dp),
+            modifier = Modifier.size(72.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.RssFeed,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 320.dp),
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(modifier = Modifier.height(24.dp))
+            Button(
+                onClick = onAction,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.testTag("empty_open_settings_button"),
+            ) {
+                Text(text = actionLabel)
+            }
+        }
+    }
+}

@@ -1,0 +1,90 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ArticleDao {
+
+    @Query(
+        """
+        SELECT * FROM articles
+        WHERE isRead = 0 OR isSaved = 1 OR id IN (:keepIds)
+        ORDER BY publishedAtMillis DESC
+        """
+    )
+    fun observeFeed(keepIds: List<String>): Flow<List<ArticleEntity>>
+
+    @Query(
+        """
+        SELECT * FROM articles
+        WHERE isRead = 0 OR isSaved = 1
+        ORDER BY publishedAtMillis DESC
+        """
+    )
+    fun observeUnreadAndSaved(): Flow<List<ArticleEntity>>
+
+    @Query("SELECT * FROM articles WHERE id = :id LIMIT 1")
+    fun observeArticle(id: String): Flow<ArticleEntity?>
+
+    @Query("SELECT * FROM articles WHERE id = :id LIMIT 1")
+    suspend fun getArticle(id: String): ArticleEntity?
+
+    @Query("SELECT * FROM articles WHERE id IN (:ids)")
+    suspend fun getArticlesByIds(ids: List<String>): List<ArticleEntity>
+
+    @Query("SELECT * FROM articles WHERE pendingReadSync = 1 OR pendingSaveSync = 1")
+    suspend fun getPendingSyncArticles(): List<ArticleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertArticles(articles: List<ArticleEntity>)
+
+    @Query("UPDATE articles SET isRead = 1, pendingReadSync = :pendingSync, updatedAtMillis = :now WHERE id = :id")
+    suspend fun markRead(id: String, pendingSync: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE articles SET isSaved = :isSaved, pendingSaveSync = :pendingSync, updatedAtMillis = :now WHERE id = :id")
+    suspend fun setSaved(id: String, isSaved: Boolean, pendingSync: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE articles SET pendingReadSync = 0 WHERE id = :id")
+    suspend fun clearPendingReadSync(id: String)
+
+    @Query("UPDATE articles SET pendingSaveSync = 0 WHERE id = :id")
+    suspend fun clearPendingSaveSync(id: String)
+
+    @Query("UPDATE articles SET parsedContentJson = :json, parsedPlainText = :plainText, updatedAtMillis = :now WHERE id = :id")
+    suspend fun saveParsedContent(
+        id: String,
+        json: String,
+        plainText: String,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        """
+        DELETE FROM articles
+        WHERE isRead = 1
+          AND isSaved = 0
+          AND pendingReadSync = 0
+          AND pendingSaveSync = 0
+          AND id NOT IN (:activeIds)
+        """
+    )
+    suspend fun pruneOldReadArticles(activeIds: List<String>)
+
+    @Query(
+        """
+        DELETE FROM articles
+        WHERE isRead = 1
+          AND isSaved = 0
+          AND pendingReadSync = 0
+          AND pendingSaveSync = 0
+        """
+    )
+    suspend fun pruneAllUnpinnedReadArticles()
+
+    @Query("DELETE FROM articles")
+    suspend fun deleteAll()
+}

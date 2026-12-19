@@ -1,0 +1,34 @@
+package com.example
+
+import android.app.Application
+import android.content.Context
+import com.example.data.local.CredentialStore
+import com.example.data.local.DayfeedDatabase
+import com.example.data.parser.ArticleContentParser
+import com.example.data.remote.FreshRssClient
+import com.example.data.repository.ArticleRepository
+import com.example.sync.FreshRssSyncWorker
+
+class AppContainer(context: Context) {
+    private val database: DayfeedDatabase = DayfeedDatabase.getInstance(context)
+    val credentialStore: CredentialStore = CredentialStore(context)
+    val freshRssClient: FreshRssClient = FreshRssClient()
+    val contentParser: ArticleContentParser = ArticleContentParser()
+    val repository: ArticleRepository = ArticleRepository(
+        articleDao = database.articleDao(),
+        credentialStore = credentialStore,
+        freshRssClient = freshRssClient,
+        contentParser = contentParser,
+    )
+}
+
+class DayfeedApplication : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+        FreshRssSyncWorker.schedulePeriodicSync(this)
+    }
+}

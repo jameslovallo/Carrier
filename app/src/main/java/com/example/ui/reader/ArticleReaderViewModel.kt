@@ -1,0 +1,122 @@
+package com.example.ui.reader
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.ai.ArticleSpeechController
+import com.example.ai.GeminiNanoSummarizer
+import com.example.ai.SpeechState
+import com.example.ai.SummaryState
+import com.example.data.local.ArticleEntity
+import com.example.data.parser.ArticleBlock
+import com.example.data.repository.ArticleRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class ArticleReaderUiState(
+    val article: ArticleEntity? = null,
+    val blocks: List<ArticleBlock> = emptyList(),
+    val plainText: String = "",
+    val heroImageUrl: String? = null,
+    val isLoading: Boolean = true,
+    val showSummarySheet: Boolean = false,
+    val summaryState: SummaryState = SummaryState.Idle,
+)
+
+class ArticleReaderViewModel(
+    private val articleId: String,
+    private val repository: ArticleRepository,
+    private val summarizer: GeminiNanoSummarizer,
+    private val speechController: ArticleSpeechController,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(ArticleReaderUiState())
+    val uiState: StateFlow<ArticleReaderUiState> = _uiState.asStateFlow()
+
+    val speechState: StateFlow<SpeechState> = speechController.state
+
+    private var summaryJob: Job? = null
+
+    init {
+        loadArticle()
+    }
+
+    private fun loadArticle() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val loaded = repository.loadFullArticle(articleId)
+            if (loaded != null) {
+                _uiState.update {
+                    it.copy(
+                        article = loaded.article,
+                        blocks = loaded.blocks,
+                        plainText = loaded.plainText,
+                        heroImageUrl = loaded.heroImageUrl,
+                        isLoading = false,
+                    )
+                }
+                repository.markRead(articleId)
+            } else {
+                _uiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun toggleReadAloud() {
+        val state = _uiState.value
+        val title = state.article?.title.orEmpty()
+        val body = state.plainText
+        speechController.toggleSpeech(title = title, body = body)
+    }
+
+    fun openSummary() {
+        val state = _uiState.value
+        _uiState.update { it.copy(showSummarySheet = true) }
+        if (state.summaryState is SummaryState.Ready ||
+            state.summaryState is SummaryState.Checking ||
+            state.summaryState is SummaryState.Downloading ||
+            state.summaryState is SummaryState.Summarizing
+        ) {
+            return
+        }
+        val title = state.article?.title.orEmpty()
+        val body = state.plainText
+        summaryJob?.cancel()
+        summaryJob = viewModelScope.launch {
+            summarizer.summarize(title, body).collect { nextState ->
+                _uiState.update { it.copy(summaryState = nextState) }
+            }
+        }
+    }
+
+    fun dismissSummarySheet() {
+        _uiState.update { it.copy(showSummarySheet = false) }
+    }
+
+    override fun onCleared() {
+        summaryJob?.cancel()
+        speechController.release()
+        super.onCleared()
+    }
+
+    class Factory(
+        private val articleId: String,
+        private val repository: ArticleRepository,
+        private val summarizer: GeminiNanoSummarizer,
+        private val speechController: ArticleSpeechController,
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return ArticleReaderViewModel(
+                articleId = articleId,
+                repository = repository,
+                summarizer = summarizer,
+                speechController = speechController,
+            ) as T
+        }
+    }
+}

@@ -1,0 +1,66 @@
+<resources>
+    <string name="app_name">Dayfeed</string>
+
+    <!-- Header titles -->
+    <string name="header_todays_news">Today\'s news</string>
+    <string name="header_yesterdays_news">Yesterday\'s news</string>
+    <string name="header_weekday_news">%1$s\'s news</string>
+    <string name="header_date_news">%1$s\'s news</string>
+
+    <!-- Content descriptions -->
+    <string name="cd_settings">FreshRSS settings</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_article_image">Article image</string>
+    <string name="cd_saved_badge">Saved for later</string>
+    <string name="cd_swipe_save">Save for later</string>
+    <string name="cd_swipe_unpin">Unpin article</string>
+    <string name="cd_read_aloud">Read aloud</string>
+    <string name="cd_stop_reading">Stop reading</string>
+    <string name="cd_summarize">Summarize with Gemini Nano</string>
+    <string name="cd_toggle_password">Toggle password visibility</string>
+    <string name="cd_open_in_browser">Open in browser</string>
+
+    <!-- Feed states -->
+    <string name="feed_empty_unconfigured_title">Connect FreshRSS</string>
+    <string name="feed_empty_unconfigured_subtitle">Sign in to your FreshRSS server to sync your unread articles here.</string>
+    <string name="feed_open_settings">Open settings</string>
+    <string name="feed_empty_caught_up_title">All caught up</string>
+    <string name="feed_empty_caught_up_subtitle">Pull down to check for new stories.</string>
+    <string name="feed_action_save">Save</string>
+    <string name="feed_action_unpin">Unpin</string>
+    <string name="feed_sync_error">Sync failed: %1$s</string>
+    <string name="feed_read_time_just_now">Just now</string>
+    <string name="feed_read_time_mins">%1$dm ago</string>
+    <string name="feed_read_time_hours">%1$dh ago</string>
+
+    <!-- FreshRSS Settings -->
+    <string name="settings_title">FreshRSS</string>
+    <string name="settings_server_url">Server URL</string>
+    <string name="settings_server_url_hint">https://freshrss.example.com</string>
+    <string name="settings_username">Username</string>
+    <string name="settings_api_password">API password</string>
+    <string name="settings_sync_button">Sync</string>
+    <string name="settings_syncing">Syncing…</string>
+    <string name="settings_synced_success">Synced with FreshRSS</string>
+    <string name="settings_error_invalid_url">Enter a valid http:// or https:// server URL.</string>
+    <string name="settings_error_missing_fields">Enter your server URL, username, and API password.</string>
+    <string name="settings_error_auth">Authentication failed. Check your username and API password.</string>
+    <string name="settings_error_network">Could not reach server: %1$s</string>
+
+    <!-- Article Reader -->
+    <string name="reader_loading">Loading full article…</string>
+    <string name="reader_read_aloud">Read</string>
+    <string name="reader_stop">Stop</string>
+    <string name="reader_summarize">Summarize</string>
+    <string name="reader_summary_title">Summary</string>
+    <string name="reader_summary_loading">Summarizing on device…</string>
+    <string name="reader_summary_downloading">Downloading Gemini Nano (%1$d%%)…</string>
+    <string name="reader_summary_downloading_unknown">Downloading Gemini Nano…</string>
+    <string name="reader_summary_unavailable">Gemini Nano summarization isn\'t available on this device. It requires a supported Android device with AICore.</string>
+    <string name="reader_summary_error">Couldn\'t generate summary: %1$s</string>
+    <string name="reader_summary_empty_content">Not enough article text to summarize.</string>
+    <string name="reader_tts_unavailable">Text-to-speech is not available on this device.</string>
+    <string name="reader_tts_error">Couldn\'t read article aloud.</string>
+    <string name="reader_no_content">Full text couldn\'t be extracted from this article.</string>
+    <string name="reader_summary_badge">On-device Gemini Nano</string>
+</resources>

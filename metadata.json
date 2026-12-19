@@ -1,0 +1,6 @@
+{
+  "name": "Dayfeed",
+  "description": "A minimalist Material You RSS reader synced with FreshRSS, featuring on-device Gemini Nano summaries and read-aloud.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
