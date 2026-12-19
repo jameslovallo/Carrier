@@ -122,12 +122,12 @@ fun SavedScreen(
                             .fillMaxSize()
                             .testTag("saved_article_list"),
                         contentPadding = PaddingValues(
-                            top = (headerHeightDp - 12.dp).coerceAtLeast(0.dp),
-                            bottom = navBarBottom + 44.dp,
-                            start = 20.dp,
-                            end = 20.dp,
+                            top = (headerHeightDp - 16.dp).coerceAtLeast(0.dp),
+                            bottom = navBarBottom + 32.dp,
+                            start = 12.dp,
+                            end = 12.dp,
                         ),
-                        verticalArrangement = Arrangement.spacedBy(40.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         items(

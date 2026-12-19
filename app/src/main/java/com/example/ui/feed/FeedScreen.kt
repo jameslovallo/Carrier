@@ -12,7 +12,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -220,12 +219,12 @@ fun FeedScreen(
                                 .fillMaxSize()
                                 .testTag("article_list"),
                             contentPadding = PaddingValues(
-                                top = (headerHeightDp - 12.dp).coerceAtLeast(0.dp),
-                                bottom = navBarBottom + 44.dp,
-                                start = 20.dp,
-                                end = 20.dp,
+                                top = (headerHeightDp - 16.dp).coerceAtLeast(0.dp),
+                                bottom = navBarBottom + 32.dp,
+                                start = 12.dp,
+                                end = 12.dp,
                             ),
-                            verticalArrangement = Arrangement.spacedBy(40.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             items(
@@ -575,59 +574,65 @@ private fun ArticleCardContent(
         DateHeaderFormatter.compactTime(context, article.publishedAtMillis)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onOpen)
-            .alpha(alpha),
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        RemoteArticleImage(
-            imageUrl = article.imageUrl,
-            contentDescription = stringResource(R.string.cd_article_image),
-            cornerRadius = 24.dp,
-            aspectRatio = 16f / 10f,
-            bottomSpacing = 14.dp,
-        )
-
-        Text(
-            text = article.title,
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .alpha(alpha),
         ) {
-            if (article.isSaved) {
-                Icon(
-                    imageVector = Icons.Filled.Folder,
-                    contentDescription = stringResource(R.string.cd_saved_badge),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp),
+            RemoteArticleImage(
+                imageUrl = article.imageUrl,
+                contentDescription = stringResource(R.string.cd_article_image),
+                cornerRadius = 16.dp,
+                aspectRatio = 16f / 10f,
+                bottomSpacing = 14.dp,
+            )
+
+            Text(
+                text = article.title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (article.isSaved) {
+                    Icon(
+                        imageVector = Icons.Filled.Folder,
+                        contentDescription = stringResource(R.string.cd_saved_badge),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
+                Text(
+                    text = article.publisher,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(modifier = Modifier.width(5.dp))
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
-            Text(
-                text = article.publisher,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = timeLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-            )
         }
     }
 }
