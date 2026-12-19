@@ -2,10 +2,10 @@
     <string name="app_name">Dayfeed</string>
 
     <!-- Header titles -->
-    <string name="header_todays_news">Today\'s News</string>
-    <string name="header_yesterdays_news">Yesterday\'s News</string>
-    <string name="header_weekday_news">%1$s\'s News</string>
-    <string name="header_date_news">%1$s\'s News</string>
+    <string name="header_todays_news">Today</string>
+    <string name="header_yesterdays_news">Yesterday</string>
+    <string name="header_weekday_news">Last %1$s</string>
+    <string name="header_date_news">%1$s</string>
 
     <!-- Content descriptions -->
     <string name="cd_settings">FreshRSS settings</string>

@@ -17,7 +17,7 @@ object DateHeaderFormatter {
 
     /**
      * Formats the sticky header title for an article's publish timestamp:
-     * "Today's news", "Yesterday's news", "Thursday's news", or "Dec 4's news" for older dates.
+     * "Today", "Yesterday", "Last Thursday", or "Dec 4" for older dates.
      */
     fun headerTitle(
         context: Context,
