@@ -56,7 +56,8 @@
     <string name="reader_summary_loading">Summarizing on device…</string>
     <string name="reader_summary_downloading">Downloading Gemini Nano (%1$d%%)…</string>
     <string name="reader_summary_downloading_unknown">Downloading Gemini Nano…</string>
-    <string name="reader_summary_unavailable">Gemini Nano summarization isn\'t available on this device. It requires a supported Android device with AICore.</string>
+    <string name="reader_summary_unavailable">Gemini Nano isn\'t ready on this device yet. On Pixel 8, enable Developer options → AICore Settings → Enable on-device GenAI Features and update AICore in the Play Store.</string>
+    <string name="reader_summary_unavailable_detail">Gemini Nano isn\'t ready on this device yet (%1$s). On Pixel 8, check Developer options → AICore Settings → Enable on-device GenAI Features and ensure AICore is updated.</string>
     <string name="reader_summary_error">Couldn\'t generate summary: %1$s</string>
     <string name="reader_summary_empty_content">Not enough article text to summarize.</string>
     <string name="reader_tts_unavailable">Text-to-speech is not available on this device.</string>

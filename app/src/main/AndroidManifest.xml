@@ -1,14 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Keep minSdk 26 while guarding AI Edge AICore (API 31+) calls at runtime -->
+    <uses-sdk tools:overrideLibrary="com.google.ai.edge.aicore" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Required on Android 11+ to bind to the system TextToSpeech engine -->
+    <!-- Required on Android 11+ to bind to the system TextToSpeech engine and AICore -->
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <package android:name="com.google.android.aicore" />
     </queries>
 
     <application

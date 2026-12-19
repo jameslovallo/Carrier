@@ -126,6 +126,8 @@ dependencies {
   implementation(libs.kotlinx.coroutines.guava)
   // implementation(libs.logging.interceptor)
   implementation(libs.mlkit.genai.summarization)
+  implementation(libs.mlkit.genai.prompt)
+  implementation(libs.google.ai.edge.aicore)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.readability4j)

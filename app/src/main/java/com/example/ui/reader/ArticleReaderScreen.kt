@@ -568,9 +568,14 @@ private fun SummaryBottomSheet(
                     }
                 }
 
-                SummaryState.Unavailable -> {
+                is SummaryState.Unavailable -> {
+                    val text = if (!summaryState.detail.isNullOrBlank()) {
+                        stringResource(R.string.reader_summary_unavailable_detail, summaryState.detail)
+                    } else {
+                        stringResource(R.string.reader_summary_unavailable)
+                    }
                     Text(
-                        text = stringResource(R.string.reader_summary_unavailable),
+                        text = text,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -44,6 +44,8 @@ workRuntimeKtx = "2.12.0"
 jsoup = "1.15.3"
 readability4j = "1.0.8"
 genaiSummarization = "1.0.0-beta1"
+genaiPrompt = "1.0.0"
+aiEdgeAicore = "0.0.1-exp02"
 kotlinxCoroutinesGuava = "1.10.2"
 
 
@@ -103,6 +105,8 @@ androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx"
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 readability4j = { group = "net.dankito.readability4j", name = "readability4j", version.ref = "readability4j" }
 mlkit-genai-summarization = { group = "com.google.mlkit", name = "genai-summarization", version.ref = "genaiSummarization" }
+mlkit-genai-prompt = { group = "com.google.mlkit", name = "genai-prompt", version.ref = "genaiPrompt" }
+google-ai-edge-aicore = { group = "com.google.ai.edge.aicore", name = "aicore", version.ref = "aiEdgeAicore" }
 kotlinx-coroutines-guava = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-guava", version.ref = "kotlinxCoroutinesGuava" }
 
 
