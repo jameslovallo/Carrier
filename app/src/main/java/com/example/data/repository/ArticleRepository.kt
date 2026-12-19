@@ -10,7 +10,11 @@ import com.example.data.remote.FreshRssAuthException
 import com.example.data.remote.FreshRssClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -34,9 +38,22 @@ class ArticleRepository(
     private val contentParser: ArticleContentParser,
 ) {
     private val syncMutex = Mutex()
+    private val _sessionKeepIds = MutableStateFlow<Set<String>>(emptySet())
+
+    // Keeps articles marked read during the current session (by scrolling past or opening them)
+    // visible in place until pull-to-refresh or app restart.
+    val sessionKeepIds: StateFlow<Set<String>> = _sessionKeepIds.asStateFlow()
 
     val isConfiguredFlow: Flow<Boolean> = credentialStore.isConfiguredFlow
     val credentialsFlow: Flow<FreshRssCredentials> = credentialStore.credentialsFlow
+
+    fun keepInSession(id: String) {
+        _sessionKeepIds.update { it + id }
+    }
+
+    fun clearSessionKeepIds() {
+        _sessionKeepIds.value = emptySet()
+    }
 
     fun observeFeed(sessionKeepIds: List<String>): Flow<List<ArticleEntity>> {
         return if (sessionKeepIds.isEmpty()) {
@@ -69,6 +86,7 @@ class ArticleRepository(
             if (previous.serverUrl.isNotBlank() &&
                 (previous.serverUrl != normalizedUrl || previous.username != username.trim())
             ) {
+                clearSessionKeepIds()
                 articleDao.deleteAll()
             }
             credentialStore.saveCredentials(
@@ -140,9 +158,13 @@ class ArticleRepository(
                 }
             }
 
-            if (merged.isNotEmpty()) {
-                articleDao.upsertArticles(merged)
-                articleDao.pruneOldReadArticles(merged.map { it.id })
+            val keepIds = _sessionKeepIds.value
+            if (merged.isNotEmpty() || keepIds.isNotEmpty()) {
+                if (merged.isNotEmpty()) {
+                    articleDao.upsertArticles(merged)
+                }
+                val activeIds = (merged.map { it.id } + keepIds).distinct()
+                articleDao.pruneOldReadArticles(activeIds)
             } else {
                 articleDao.pruneAllUnpinnedReadArticles()
             }
@@ -161,6 +183,7 @@ class ArticleRepository(
     suspend fun markRead(id: String) {
         val existing = articleDao.getArticle(id) ?: return
         if (existing.isRead) return
+        keepInSession(id)
         val creds = credentialStore.getCredentials()
         articleDao.markRead(id = id, pendingSync = creds.isConfigured)
 

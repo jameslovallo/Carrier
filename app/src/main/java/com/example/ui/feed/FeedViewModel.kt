@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class FeedUiState(
@@ -30,13 +29,10 @@ class FeedViewModel(
     private val repository: ArticleRepository,
 ) : ViewModel() {
 
-    // Keeps articles marked read during the current scroll session visible in place so the list
-    // never jumps underneath the user's thumb. Cleared on pull-to-refresh or app restart.
-    private val sessionKeepIds = MutableStateFlow<Set<String>>(emptySet())
     private val isRefreshing = MutableStateFlow(false)
     private val syncError = MutableStateFlow<String?>(null)
 
-    private val articlesFlow = sessionKeepIds.flatMapLatest { keepSet ->
+    private val articlesFlow = repository.sessionKeepIds.flatMapLatest { keepSet ->
         repository.observeFeed(keepSet.toList())
     }
 
@@ -45,7 +41,7 @@ class FeedViewModel(
         repository.isConfiguredFlow,
         isRefreshing,
         syncError,
-        sessionKeepIds,
+        repository.sessionKeepIds,
     ) { articles, configured, refreshing, error, readIds ->
         FeedUiState(
             articles = articles,
@@ -62,7 +58,7 @@ class FeedViewModel(
     )
 
     init {
-        refresh(clearSessionRead = true)
+        refresh(clearSessionRead = false)
     }
 
     fun refresh(clearSessionRead: Boolean = true) {
@@ -74,7 +70,7 @@ class FeedViewModel(
                 return@launch
             }
             if (clearSessionRead) {
-                sessionKeepIds.value = emptySet()
+                repository.clearSessionKeepIds()
             }
             isRefreshing.value = true
             syncError.value = null
@@ -87,8 +83,8 @@ class FeedViewModel(
     }
 
     fun markScrolledPastAsRead(article: ArticleEntity) {
-        if (article.isRead || article.id in sessionKeepIds.value) return
-        sessionKeepIds.update { it + article.id }
+        if (article.isRead || article.id in repository.sessionKeepIds.value) return
+        repository.keepInSession(article.id)
         viewModelScope.launch {
             repository.markRead(article.id)
         }
