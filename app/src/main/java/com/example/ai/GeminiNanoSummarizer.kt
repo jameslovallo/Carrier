@@ -13,6 +13,10 @@ import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.GenerativeModel as PromptGenerativeModel
+import com.google.mlkit.genai.prompt.ModelPreference
+import com.google.mlkit.genai.prompt.ModelReleaseStage
+import com.google.mlkit.genai.prompt.generationConfig as promptGenerationConfig
+import com.google.mlkit.genai.prompt.modelConfig as promptModelConfig
 import com.google.mlkit.genai.summarization.Summarization
 import com.google.mlkit.genai.summarization.SummarizationRequest
 import com.google.mlkit.genai.summarization.Summarizer
@@ -41,10 +45,10 @@ sealed interface SummaryState {
 /**
  * Runs strictly on-device article summarization powered by Gemini Nano via Android AICore.
  *
- * Uses a 3-tier fallback chain so Pixel 8 / 8a (which may return UNAVAILABLE on the turnkey
- * ML Kit Summarization task API) can still run on-device Gemini Nano directly:
+ * Uses a multi-tier fallback chain so Pixel 8 / 8a (including devices with Preview models such as
+ * Gemini Nano 4 Fast/Full installed in AICore Developer Preview) can run on-device Gemini Nano:
  * 1. ML Kit GenAI Summarization API (`com.google.mlkit:genai-summarization`)
- * 2. ML Kit GenAI Prompt API (`com.google.mlkit:genai-prompt`)
+ * 2. ML Kit GenAI Prompt API (`com.google.mlkit:genai-prompt`) — STABLE, then PREVIEW FAST, then PREVIEW FULL
  * 3. Google AI Edge AICore SDK (`com.google.ai.edge.aicore:aicore`, API 31+)
  */
 class GeminiNanoSummarizer(private val context: Context) {
@@ -167,7 +171,8 @@ class GeminiNanoSummarizer(private val context: Context) {
             if (e.errorCode == GenAiException.ErrorCode.BUSY) {
                 TierOutcome.Busy
             } else {
-                TierOutcome.Fallback("code=${e.errorCode}")
+                val detail = e.message?.take(120)?.takeIf { it.isNotBlank() }
+                TierOutcome.Fallback(if (detail != null) "code=${e.errorCode} $detail" else "code=${e.errorCode}")
             }
         } catch (e: Throwable) {
             TierOutcome.Fallback(e.javaClass.simpleName)
@@ -176,41 +181,130 @@ class GeminiNanoSummarizer(private val context: Context) {
         }
     }
 
+    private data class PromptCandidate(
+        val label: String,
+        val createClient: () -> PromptGenerativeModel,
+    )
+
     private suspend fun tryMlKitPromptApi(
+        cleanText: String,
+        emitState: (SummaryState) -> Unit,
+    ): TierOutcome {
+        val candidates = listOf(
+            PromptCandidate("stable") { Generation.getClient() },
+            PromptCandidate("preview-fast") {
+                Generation.getClient(
+                    promptGenerationConfig {
+                        modelConfig = promptModelConfig {
+                            releaseStage = ModelReleaseStage.PREVIEW
+                            preference = ModelPreference.FAST
+                        }
+                    }
+                )
+            },
+            PromptCandidate("preview-full") {
+                Generation.getClient(
+                    promptGenerationConfig {
+                        modelConfig = promptModelConfig {
+                            releaseStage = ModelReleaseStage.PREVIEW
+                            preference = ModelPreference.FULL
+                        }
+                    }
+                )
+            },
+        )
+
+        val reasons = mutableListOf<String>()
+        val availableCandidates = mutableListOf<PromptCandidate>()
+        val downloadableCandidates = mutableListOf<Pair<PromptCandidate, Int>>()
+
+        // Pass 1: inspect statuses first so an already-installed Preview model is used immediately
+        // instead of triggering an unnecessary download for another tier.
+        for (candidate in candidates) {
+            var probe: PromptGenerativeModel? = null
+            try {
+                probe = candidate.createClient()
+                when (val status = probe.checkStatus()) {
+                    FeatureStatus.AVAILABLE -> availableCandidates += candidate
+                    FeatureStatus.DOWNLOADABLE, FeatureStatus.DOWNLOADING -> {
+                        downloadableCandidates += candidate to status
+                    }
+                    FeatureStatus.UNAVAILABLE -> reasons += "${candidate.label}=UNAVAILABLE"
+                    else -> reasons += "${candidate.label}=status:$status"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GenAiException) {
+                val detail = e.message?.take(80)?.takeIf { it.isNotBlank() }
+                reasons += "${candidate.label}=code:${e.errorCode}${if (detail != null) " $detail" else ""}"
+            } catch (e: Throwable) {
+                reasons += "${candidate.label}=${e.javaClass.simpleName}"
+            } finally {
+                runCatching { probe?.close() }
+            }
+        }
+
+        // Pass 2: run inference on available candidates first, then downloadable ones if none available.
+        for (candidate in availableCandidates) {
+            when (val outcome = runPromptCandidate(candidate, needsDownload = false, initialStatus = FeatureStatus.AVAILABLE, cleanText = cleanText, emitState = emitState)) {
+                is TierOutcome.Success, TierOutcome.Busy -> return outcome
+                is TierOutcome.Fallback -> reasons += "${candidate.label}=${outcome.reason}"
+            }
+        }
+        for ((candidate, status) in downloadableCandidates) {
+            when (val outcome = runPromptCandidate(candidate, needsDownload = true, initialStatus = status, cleanText = cleanText, emitState = emitState)) {
+                is TierOutcome.Success, TierOutcome.Busy -> return outcome
+                is TierOutcome.Fallback -> reasons += "${candidate.label}=${outcome.reason}"
+            }
+        }
+
+        return TierOutcome.Fallback(reasons.joinToString(", ").ifBlank { "UNAVAILABLE" })
+    }
+
+    private suspend fun runPromptCandidate(
+        candidate: PromptCandidate,
+        needsDownload: Boolean,
+        initialStatus: Int,
         cleanText: String,
         emitState: (SummaryState) -> Unit,
     ): TierOutcome {
         var model: PromptGenerativeModel? = null
         return try {
-            model = Generation.getClient()
-            when (val status = model.checkStatus()) {
-                FeatureStatus.UNAVAILABLE -> return TierOutcome.Fallback("UNAVAILABLE")
-                FeatureStatus.DOWNLOADABLE, FeatureStatus.DOWNLOADING -> {
-                    emitState(SummaryState.Downloading(progressPercent = if (status == FeatureStatus.DOWNLOADABLE) 0 else null))
-                    var totalBytes = 0L
-                    model.download().collect { downloadStatus ->
-                        when (downloadStatus) {
-                            is DownloadStatus.DownloadStarted -> {
-                                totalBytes = downloadStatus.bytesToDownload
-                                emitState(SummaryState.Downloading(if (totalBytes > 0L) 0 else null))
-                            }
-                            is DownloadStatus.DownloadProgress -> {
-                                val pct = if (totalBytes > 0L) {
-                                    ((downloadStatus.totalBytesDownloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                } else null
-                                emitState(SummaryState.Downloading(pct))
-                            }
-                            DownloadStatus.DownloadCompleted -> Unit
-                            is DownloadStatus.DownloadFailed -> throw downloadStatus.e
+            model = candidate.createClient()
+            if (needsDownload) {
+                emitState(
+                    SummaryState.Downloading(
+                        progressPercent = if (initialStatus == FeatureStatus.DOWNLOADABLE) 0 else null
+                    )
+                )
+                var totalBytes = 0L
+                model.download().collect { downloadStatus ->
+                    when (downloadStatus) {
+                        is DownloadStatus.DownloadStarted -> {
+                            totalBytes = downloadStatus.bytesToDownload
+                            emitState(SummaryState.Downloading(if (totalBytes > 0L) 0 else null))
                         }
+                        is DownloadStatus.DownloadProgress -> {
+                            val pct = if (totalBytes > 0L) {
+                                ((downloadStatus.totalBytesDownloaded * 100L) / totalBytes)
+                                    .toInt()
+                                    .coerceIn(0, 100)
+                            } else null
+                            emitState(SummaryState.Downloading(pct))
+                        }
+                        DownloadStatus.DownloadCompleted -> Unit
+                        is DownloadStatus.DownloadFailed -> throw downloadStatus.e
                     }
                 }
-                FeatureStatus.AVAILABLE -> Unit
-                else -> return TierOutcome.Fallback("status=$status")
             }
 
             emitState(SummaryState.Summarizing)
-            val prompt = buildSummaryPrompt(cleanText, MAX_PROMPT_CHARS)
+            val maxChars = runCatching {
+                val tokenLimit = model.getTokenLimit()
+                if (tokenLimit > 256) ((tokenLimit - 256) * 3).coerceIn(1_500, MAX_PROMPT_CHARS) else MAX_PROMPT_CHARS
+            }.getOrDefault(MAX_PROMPT_CHARS)
+
+            val prompt = buildSummaryPrompt(cleanText, maxChars)
             val response = model.generateContent(prompt)
             val raw = response.candidates.firstOrNull()?.text.orEmpty()
             val bullets = parseBullets(raw)
@@ -225,10 +319,11 @@ class GeminiNanoSummarizer(private val context: Context) {
             if (e.errorCode == GenAiException.ErrorCode.BUSY) {
                 TierOutcome.Busy
             } else {
-                TierOutcome.Fallback("code=${e.errorCode}")
+                val detail = e.message?.take(120)?.takeIf { it.isNotBlank() }
+                TierOutcome.Fallback(if (detail != null) "code=${e.errorCode} $detail" else "code=${e.errorCode}")
             }
         } catch (e: Throwable) {
-            TierOutcome.Fallback(e.javaClass.simpleName)
+            TierOutcome.Fallback("${e.javaClass.simpleName}: ${e.message?.take(100).orEmpty()}".trim())
         } finally {
             runCatching { model?.close() }
         }
@@ -289,7 +384,7 @@ class GeminiNanoSummarizer(private val context: Context) {
             if (msg.contains("busy", ignoreCase = true)) {
                 TierOutcome.Busy
             } else {
-                TierOutcome.Fallback("errorCode=${e.errorCode} ${msg.take(60)}".trim())
+                TierOutcome.Fallback("errorCode=${e.errorCode} ${msg.take(180)}".trim())
             }
         } catch (e: Throwable) {
             TierOutcome.Fallback(e.javaClass.simpleName)
