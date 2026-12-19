@@ -8,7 +8,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +41,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,8 +61,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -119,7 +117,7 @@ fun ArticleReaderScreen(
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.padding(bottom = navBarBottom + 96.dp),
+                modifier = Modifier.padding(bottom = navBarBottom + 84.dp),
             )
         },
     ) { _ ->
@@ -133,7 +131,7 @@ fun ArticleReaderScreen(
                     .testTag("reader_content_list"),
                 contentPadding = PaddingValues(
                     top = statusBarTop + 20.dp,
-                    bottom = navBarBottom + 128.dp,
+                    bottom = navBarBottom + 96.dp,
                     start = 24.dp,
                     end = 24.dp,
                 ),
@@ -228,24 +226,6 @@ fun ArticleReaderScreen(
                 }
             }
 
-            // Seamless bottom fade gradient behind the floating controls and system nav bar.
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(navBarBottom + 92.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.5f to backgroundColor.copy(alpha = 0.72f),
-                                1.0f to backgroundColor.copy(alpha = 0.96f),
-                            )
-                        )
-                    ),
-            )
-
-            // Bottom floating bar: plain borderless back icon at start + strictly two centered action buttons.
             val isPlaying = speechState is SpeechState.Playing
             val isPaused = speechState is SpeechState.Paused
             val isInitializing = speechState is SpeechState.Initializing
@@ -260,193 +240,199 @@ fun ArticleReaderScreen(
                 label = "speech_progress",
             )
 
-            Box(
+            // Standard Material 3 docked bottom toolbar extending seamlessly below the system drag handle.
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 3.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = navBarBottom + 18.dp),
+                    .testTag("reader_bottom_toolbar"),
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 6.dp)
-                        .testTag("reader_back_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.cd_back),
-                        tint = MaterialTheme.colorScheme.onBackground,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                     )
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    tonalElevation = 6.dp,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(horizontal = 54.dp)
-                        .testTag("reader_floating_toolbar"),
-                ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
-                ) {
-                    val readButtonContainer = if (isPlaying || isPaused) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    }
-                    val readButtonContent = if (isPlaying || isPaused) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-
-                    FilledTonalButton(
-                        onClick = {
-                            if (speechState is SpeechState.Idle &&
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.POST_NOTIFICATIONS,
-                                ) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                viewModel.toggleReadAloud()
-                            }
-                        },
-                        enabled = uiState.plainText.isNotBlank() || isSessionActive,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = readButtonContainer,
-                            contentColor = readButtonContent,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier.testTag("reader_read_aloud_button"),
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = navBarBottom),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.size(26.dp),
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = 640.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            when {
-                                isInitializing -> {
-                                    CircularProgressIndicator(
-                                        color = readButtonContent,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                                isPlaying || isPaused -> {
-                                    CircularProgressIndicator(
-                                        progress = { animatedProgress },
-                                        color = readButtonContent,
-                                        trackColor = readButtonContent.copy(alpha = 0.28f),
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .testTag("reader_read_progress_indicator"),
-                                    )
-                                }
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.testTag("reader_back_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = stringResource(R.string.cd_back),
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                )
                             }
-                            AnimatedContent(
-                                targetState = when {
-                                    isPlaying -> "pause"
-                                    isPaused -> "resume"
-                                    else -> "read"
-                                },
-                                label = "read_icon",
-                            ) { mode ->
-                                when (mode) {
-                                    "pause" -> Icon(
-                                        imageVector = Icons.Filled.Pause,
-                                        contentDescription = stringResource(R.string.cd_pause_reading),
-                                        modifier = Modifier.size(14.dp),
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val readButtonContainer = if (isPlaying || isPaused) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                }
+                                val readButtonContent = if (isPlaying || isPaused) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                }
+
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (speechState is SpeechState.Idle &&
+                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.POST_NOTIFICATIONS,
+                                            ) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            viewModel.toggleReadAloud()
+                                        }
+                                    },
+                                    enabled = uiState.plainText.isNotBlank() || isSessionActive,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = readButtonContainer,
+                                        contentColor = readButtonContent,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                    modifier = Modifier.testTag("reader_read_aloud_button"),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.size(24.dp),
+                                    ) {
+                                        when {
+                                            isInitializing -> {
+                                                CircularProgressIndicator(
+                                                    color = readButtonContent,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            }
+                                            isPlaying || isPaused -> {
+                                                CircularProgressIndicator(
+                                                    progress = { animatedProgress },
+                                                    color = readButtonContent,
+                                                    trackColor = readButtonContent.copy(alpha = 0.28f),
+                                                    strokeWidth = 2.5.dp,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .testTag("reader_read_progress_indicator"),
+                                                )
+                                            }
+                                        }
+                                        AnimatedContent(
+                                            targetState = when {
+                                                isPlaying -> "pause"
+                                                isPaused -> "resume"
+                                                else -> "read"
+                                            },
+                                            label = "read_icon",
+                                        ) { mode ->
+                                            when (mode) {
+                                                "pause" -> Icon(
+                                                    imageVector = Icons.Filled.Pause,
+                                                    contentDescription = stringResource(R.string.cd_pause_reading),
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                "resume" -> Icon(
+                                                    imageVector = Icons.Filled.PlayArrow,
+                                                    contentDescription = stringResource(R.string.cd_resume_reading),
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                else -> Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                                    contentDescription = stringResource(R.string.cd_read_aloud),
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(
+                                            when {
+                                                isPlaying -> R.string.reader_pause
+                                                isPaused -> R.string.reader_resume
+                                                else -> R.string.reader_read_aloud
+                                            }
+                                        ),
+                                        style = MaterialTheme.typography.labelLarge,
                                     )
-                                    "resume" -> Icon(
-                                        imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = stringResource(R.string.cd_resume_reading),
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    else -> Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                        contentDescription = stringResource(R.string.cd_read_aloud),
+                                }
+
+                                FilledTonalButton(
+                                    onClick = viewModel::openSummary,
+                                    enabled = uiState.plainText.isNotBlank(),
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                    modifier = Modifier.testTag("reader_summarize_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = stringResource(R.string.cd_summarize),
                                         modifier = Modifier.size(18.dp),
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.reader_summarize),
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
                                 }
                             }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(
-                                when {
-                                    isPlaying -> R.string.reader_pause
-                                    isPaused -> R.string.reader_resume
-                                    else -> R.string.reader_read_aloud
-                                }
-                            ),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
 
-                    FilledTonalButton(
-                        onClick = viewModel::openSummary,
-                        enabled = uiState.plainText.isNotBlank(),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier.testTag("reader_summarize_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = stringResource(R.string.cd_summarize),
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.reader_summarize),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
+                            IconButton(
+                                onClick = {
+                                    val current = article ?: return@IconButton
+                                    val shareText = if (current.url.isNotBlank()) {
+                                        "${current.title}\n${current.url}"
+                                    } else {
+                                        current.title
+                                    }
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, current.title)
+                                        putExtra(Intent.EXTRA_TEXT, shareText)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(sendIntent, null))
+                                    }
+                                },
+                                enabled = article != null &&
+                                    (article.url.isNotBlank() || article.title.isNotBlank()),
+                                modifier = Modifier.testTag("reader_share_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Share,
+                                    contentDescription = stringResource(R.string.cd_share_article),
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
                     }
-                }
-            }
-
-                IconButton(
-                    onClick = {
-                        val current = article ?: return@IconButton
-                        val shareText = if (current.url.isNotBlank()) {
-                            "${current.title}\n${current.url}"
-                        } else {
-                            current.title
-                        }
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, current.title)
-                            putExtra(Intent.EXTRA_TEXT, shareText)
-                        }
-                        runCatching {
-                            context.startActivity(Intent.createChooser(sendIntent, null))
-                        }
-                    },
-                    enabled = article != null &&
-                        (article.url.isNotBlank() || article.title.isNotBlank()),
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 6.dp)
-                        .testTag("reader_share_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Share,
-                        contentDescription = stringResource(R.string.cd_share_article),
-                        tint = MaterialTheme.colorScheme.onBackground,
-                    )
                 }
             }
         }
