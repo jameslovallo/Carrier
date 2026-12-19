@@ -134,8 +134,8 @@ fun ArticleReaderScreen(
                 contentPadding = PaddingValues(
                     top = statusBarTop + 20.dp,
                     bottom = navBarBottom + 128.dp,
-                    start = 22.dp,
-                    end = 22.dp,
+                    start = 24.dp,
+                    end = 24.dp,
                 ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

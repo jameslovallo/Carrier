@@ -221,8 +221,8 @@ fun FeedScreen(
                             contentPadding = PaddingValues(
                                 top = (headerHeightDp - 16.dp).coerceAtLeast(0.dp),
                                 bottom = navBarBottom + 32.dp,
-                                start = 12.dp,
-                                end = 12.dp,
+                                start = 8.dp,
+                                end = 8.dp,
                             ),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -270,14 +270,15 @@ fun FeedScreen(
                     .padding(
                         top = statusBarTop + 10.dp,
                         bottom = 44.dp,
-                        start = 20.dp,
-                        end = 10.dp,
+                        start = 8.dp,
+                        end = 8.dp,
                     ),
             ) {
                 Row(
                     modifier = Modifier
-                        .widthIn(max = 660.dp)
+                        .widthIn(max = 640.dp)
                         .fillMaxWidth()
+                        .padding(start = 16.dp, end = 4.dp)
                         .align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
