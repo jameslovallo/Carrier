@@ -2,6 +2,7 @@ package com.example.ui.feed
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -12,6 +13,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -50,18 +55,17 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -83,10 +87,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.ArticleEntity
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.example.ui.components.RemoteArticleImage
 import com.example.ui.util.DateHeaderFormatter
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -395,7 +402,6 @@ fun FeedScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SwipeableArticleRow(
     article: ArticleEntity,
@@ -405,47 +411,105 @@ internal fun SwipeableArticleRow(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val currentOnToggleSave by rememberUpdatedState(onToggleSave)
 
-    val swipeState = rememberSwipeToDismissBoxState(
-        positionalThreshold = { totalDistance -> totalDistance * 0.25f },
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.StartToEnd) {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                currentOnToggleSave()
+    val offsetX = remember(article.id) { Animatable(0f) }
+    var rowWidthPx by remember { mutableIntStateOf(0) }
+    var isDragging by remember { mutableStateOf(false) }
+    var displayedIsSaved by remember(article.id) { mutableStateOf(article.isSaved) }
+
+    val minThresholdPx = with(density) { 88.dp.toPx() }
+    val thresholdPx = if (rowWidthPx > 0) {
+        maxOf(minThresholdPx, rowWidthPx * 0.28f).coerceAtMost(rowWidthPx * 0.45f)
+    } else {
+        minThresholdPx
+    }
+    val maxDragPx = thresholdPx * 1.35f
+
+    val isPastThreshold by remember(thresholdPx) {
+        derivedStateOf { offsetX.value >= thresholdPx }
+    }
+
+    // Freeze background label/icon while swiping or snapping back so it never flashes mid-gesture.
+    LaunchedEffect(article.isSaved, isDragging) {
+        if (!isDragging && offsetX.value < 1f) {
+            displayedIsSaved = article.isSaved
+        }
+    }
+
+    // Single haptic tick when crossing past the commit threshold while dragging.
+    LaunchedEffect(isPastThreshold, isDragging) {
+        if (isDragging && isPastThreshold) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+
+    val draggableState = rememberDraggableState { delta ->
+        scope.launch {
+            val current = offsetX.value
+            val nextRaw = if (delta > 0f && current >= thresholdPx) {
+                // Soft rubber-band resistance beyond the threshold.
+                current + delta * 0.28f
+            } else {
+                current + delta
             }
-            // Always snap back into the same chronological feed.
-            false
+            offsetX.snapTo(nextRaw.coerceIn(0f, maxDragPx))
+        }
+    }
+
+    val bgColor by animateColorAsState(
+        targetValue = if (isPastThreshold) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
         },
+        label = "swipe_bg_color",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isPastThreshold) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        label = "swipe_content_color",
     )
 
-    SwipeToDismissBox(
-        state = swipeState,
-        modifier = modifier.testTag("article_card_${article.id}"),
-        enableDismissFromStartToEnd = true,
-        enableDismissFromEndToStart = false,
-        backgroundContent = {
-            val isTriggered = swipeState.targetValue == SwipeToDismissBoxValue.StartToEnd
-            val bgColor by animateColorAsState(
-                targetValue = if (isTriggered) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
+    Box(
+        modifier = modifier
+            .onSizeChanged { rowWidthPx = it.width }
+            .testTag("article_card_${article.id}")
+            .draggable(
+                state = draggableState,
+                orientation = Orientation.Horizontal,
+                onDragStarted = {
+                    isDragging = true
+                    displayedIsSaved = article.isSaved
                 },
-                label = "swipe_bg_color",
-            )
-            val contentColor by animateColorAsState(
-                targetValue = if (isTriggered) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                onDragStopped = {
+                    isDragging = false
+                    val shouldToggle = offsetX.value >= thresholdPx
+                    scope.launch {
+                        offsetX.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        )
+                        if (shouldToggle) {
+                            currentOnToggleSave()
+                        }
+                        displayedIsSaved = article.isSaved
+                    }
                 },
-                label = "swipe_content_color",
-            )
-
+            ),
+    ) {
+        if (offsetX.value > 1f) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .clip(RoundedCornerShape(24.dp))
                     .background(bgColor)
                     .padding(horizontal = 24.dp),
@@ -456,19 +520,19 @@ internal fun SwipeableArticleRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        imageVector = if (article.isSaved) {
+                        imageVector = if (displayedIsSaved) {
                             Icons.Outlined.FolderOff
                         } else {
                             Icons.Outlined.FolderOpen
                         },
                         contentDescription = stringResource(
-                            if (article.isSaved) R.string.cd_swipe_unpin else R.string.cd_swipe_save
+                            if (displayedIsSaved) R.string.cd_swipe_unpin else R.string.cd_swipe_save
                         ),
                         tint = contentColor,
                     )
                     Text(
                         text = stringResource(
-                            if (article.isSaved) R.string.feed_action_unpin else R.string.feed_action_save
+                            if (displayedIsSaved) R.string.feed_action_unpin else R.string.feed_action_save
                         ),
                         style = MaterialTheme.typography.labelLarge,
                         color = contentColor,
@@ -476,13 +540,23 @@ internal fun SwipeableArticleRow(
                     )
                 }
             }
-        },
-    ) {
-        ArticleCardContent(
-            article = article,
-            isDimmed = isDimmed,
-            onOpen = onOpen,
-        )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) },
+        ) {
+            ArticleCardContent(
+                article = article,
+                isDimmed = isDimmed,
+                onOpen = {
+                    if (offsetX.value < 4f) {
+                        onOpen()
+                    }
+                },
+            )
+        }
     }
 }
 
