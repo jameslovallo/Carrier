@@ -27,6 +27,15 @@ interface ArticleDao {
     )
     fun observeUnreadAndSaved(): Flow<List<ArticleEntity>>
 
+    @Query(
+        """
+        SELECT * FROM articles
+        WHERE isSaved = 1
+        ORDER BY publishedAtMillis DESC
+        """
+    )
+    fun observeSavedArticles(): Flow<List<ArticleEntity>>
+
     @Query("SELECT * FROM articles WHERE id = :id LIMIT 1")
     fun observeArticle(id: String): Flow<ArticleEntity?>
 

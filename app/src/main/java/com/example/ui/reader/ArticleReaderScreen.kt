@@ -1,6 +1,7 @@
 package com.example.ui.reader
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -285,12 +287,13 @@ fun ArticleReaderScreen(
                     shadowElevation = 8.dp,
                     modifier = Modifier
                         .align(Alignment.Center)
+                        .padding(horizontal = 54.dp)
                         .testTag("reader_floating_toolbar"),
                 ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
                 ) {
                     val readButtonContainer = if (isPlaying || isPaused) {
                         MaterialTheme.colorScheme.primary
@@ -323,7 +326,7 @@ fun ArticleReaderScreen(
                             containerColor = readButtonContainer,
                             contentColor = readButtonContent,
                         ),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier.testTag("reader_read_aloud_button"),
                     ) {
                         Box(
@@ -398,7 +401,7 @@ fun ArticleReaderScreen(
                             containerColor = MaterialTheme.colorScheme.surface,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                         ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier.testTag("reader_summarize_button"),
                     ) {
                         Icon(
@@ -406,7 +409,7 @@ fun ArticleReaderScreen(
                             contentDescription = stringResource(R.string.cd_summarize),
                             modifier = Modifier.size(18.dp),
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.reader_summarize),
                             style = MaterialTheme.typography.labelLarge,
@@ -414,6 +417,37 @@ fun ArticleReaderScreen(
                     }
                 }
             }
+
+                IconButton(
+                    onClick = {
+                        val current = article ?: return@IconButton
+                        val shareText = if (current.url.isNotBlank()) {
+                            "${current.title}\n${current.url}"
+                        } else {
+                            current.title
+                        }
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, current.title)
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(sendIntent, null))
+                        }
+                    },
+                    enabled = article != null &&
+                        (article.url.isNotBlank() || article.title.isNotBlank()),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 6.dp)
+                        .testTag("reader_share_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = stringResource(R.string.cd_share_article),
+                        tint = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
             }
         }
 

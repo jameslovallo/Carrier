@@ -64,6 +64,8 @@ class ArticleRepository(
         }
     }
 
+    fun observeSavedArticles(): Flow<List<ArticleEntity>> = articleDao.observeSavedArticles()
+
     fun observeArticle(id: String): Flow<ArticleEntity?> = articleDao.observeArticle(id)
 
     suspend fun getCredentials(): FreshRssCredentials = credentialStore.getCredentials()

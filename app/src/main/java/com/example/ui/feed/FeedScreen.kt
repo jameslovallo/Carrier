@@ -34,8 +34,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOff
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
@@ -94,6 +96,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 fun FeedScreen(
     viewModel: FeedViewModel,
     onOpenArticle: (String) -> Unit,
+    onOpenSaved: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -289,7 +292,20 @@ fun FeedScreen(
                             style = MaterialTheme.typography.headlineLarge,
                             color = MaterialTheme.colorScheme.onBackground,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("feed_header_title"),
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onOpenSaved,
+                        modifier = Modifier.testTag("saved_folder_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Folder,
+                            contentDescription = stringResource(R.string.cd_saved_articles),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp),
                         )
                     }
 
@@ -381,7 +397,7 @@ fun FeedScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SwipeableArticleRow(
+internal fun SwipeableArticleRow(
     article: ArticleEntity,
     isDimmed: Boolean,
     onOpen: () -> Unit,
@@ -441,9 +457,9 @@ private fun SwipeableArticleRow(
                 ) {
                     Icon(
                         imageVector = if (article.isSaved) {
-                            Icons.Outlined.BookmarkBorder
+                            Icons.Outlined.FolderOff
                         } else {
-                            Icons.Filled.Bookmark
+                            Icons.Outlined.FolderOpen
                         },
                         contentDescription = stringResource(
                             if (article.isSaved) R.string.cd_swipe_unpin else R.string.cd_swipe_save
@@ -515,7 +531,7 @@ private fun ArticleCardContent(
         ) {
             if (article.isSaved) {
                 Icon(
-                    imageVector = Icons.Filled.Bookmark,
+                    imageVector = Icons.Filled.Folder,
                     contentDescription = stringResource(R.string.cd_saved_badge),
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(14.dp),

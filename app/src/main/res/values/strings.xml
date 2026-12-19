@@ -14,13 +14,15 @@
     <string name="cd_back">Back</string>
     <string name="cd_article_image">Article image</string>
     <string name="cd_saved_badge">Saved for later</string>
+    <string name="cd_saved_articles">Saved articles</string>
     <string name="cd_swipe_save">Save for later</string>
-    <string name="cd_swipe_unpin">Unpin article</string>
+    <string name="cd_swipe_unpin">Remove from saved</string>
     <string name="cd_read_aloud">Read aloud</string>
     <string name="cd_pause_reading">Pause reading</string>
     <string name="cd_resume_reading">Resume reading</string>
     <string name="cd_stop_reading">Stop reading</string>
     <string name="cd_summarize">Summarize with Gemini Nano</string>
+    <string name="cd_share_article">Share article</string>
     <string name="cd_toggle_password">Toggle password visibility</string>
     <string name="cd_open_in_browser">Open in browser</string>
 
@@ -30,8 +32,11 @@
     <string name="feed_open_settings">Open settings</string>
     <string name="feed_empty_caught_up_title">All caught up</string>
     <string name="feed_empty_caught_up_subtitle">Pull down to check for new stories.</string>
-    <string name="feed_action_save">Save</string>
-    <string name="feed_action_unpin">Unpin</string>
+    <string name="feed_action_save">Save for later</string>
+    <string name="feed_action_unpin">Remove from saved</string>
+    <string name="saved_title">Saved</string>
+    <string name="saved_empty_title">No saved articles</string>
+    <string name="saved_empty_subtitle">Swipe right on an article to save it for later.</string>
     <string name="feed_sync_error">Sync failed: %1$s</string>
     <string name="feed_read_time_just_now">Just now</string>
     <string name="feed_read_time_mins">%1$dm ago</string>

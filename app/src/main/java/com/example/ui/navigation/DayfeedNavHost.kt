@@ -21,10 +21,13 @@ import com.example.ui.feed.FeedScreen
 import com.example.ui.feed.FeedViewModel
 import com.example.ui.reader.ArticleReaderScreen
 import com.example.ui.reader.ArticleReaderViewModel
+import com.example.ui.saved.SavedScreen
+import com.example.ui.saved.SavedViewModel
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 
 const val ROUTE_FEED = "feed"
+const val ROUTE_SAVED = "saved"
 const val ROUTE_SETTINGS = "settings"
 const val ROUTE_ARTICLE = "article"
 private const val ARG_ARTICLE_ID = "articleId"
@@ -61,8 +64,24 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                 onOpenArticle = { id ->
                     navController.navigate("$ROUTE_ARTICLE/${Uri.encode(id)}")
                 },
+                onOpenSaved = {
+                    navController.navigate(ROUTE_SAVED)
+                },
                 onOpenSettings = {
                     navController.navigate(ROUTE_SETTINGS)
+                },
+            )
+        }
+
+        composable(ROUTE_SAVED) {
+            val savedViewModel: SavedViewModel = viewModel(
+                factory = SavedViewModel.Factory(appContainer.repository)
+            )
+            SavedScreen(
+                viewModel = savedViewModel,
+                onBack = { navController.popBackStack() },
+                onOpenArticle = { id ->
+                    navController.navigate("$ROUTE_ARTICLE/${Uri.encode(id)}")
                 },
             )
         }
