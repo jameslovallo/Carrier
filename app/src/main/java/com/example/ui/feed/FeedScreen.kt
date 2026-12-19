@@ -171,7 +171,7 @@ fun FeedScreen(
                         isRefreshing = uiState.isRefreshing,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = headerHeightDp - 8.dp),
+                            .padding(top = (headerHeightDp - 26.dp).coerceAtLeast(0.dp)),
                     )
                 },
             ) {
@@ -215,7 +215,7 @@ fun FeedScreen(
                                 .fillMaxSize()
                                 .testTag("article_list"),
                             contentPadding = PaddingValues(
-                                top = headerHeightDp + 6.dp,
+                                top = (headerHeightDp - 12.dp).coerceAtLeast(0.dp),
                                 bottom = navBarBottom + 44.dp,
                                 start = 20.dp,
                                 end = 20.dp,
@@ -254,15 +254,18 @@ fun FeedScreen(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.0f to backgroundColor,
-                                0.62f to backgroundColor.copy(alpha = 0.94f),
-                                0.84f to backgroundColor.copy(alpha = 0.68f),
+                                0.38f to backgroundColor.copy(alpha = 0.92f),
+                                0.58f to backgroundColor.copy(alpha = 0.78f),
+                                0.72f to backgroundColor.copy(alpha = 0.52f),
+                                0.86f to backgroundColor.copy(alpha = 0.20f),
+                                0.95f to backgroundColor.copy(alpha = 0.05f),
                                 1.0f to Color.Transparent,
                             )
                         )
                     )
                     .padding(
                         top = statusBarTop + 10.dp,
-                        bottom = 26.dp,
+                        bottom = 44.dp,
                         start = 20.dp,
                         end = 10.dp,
                     ),
