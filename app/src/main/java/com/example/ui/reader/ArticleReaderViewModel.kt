@@ -69,8 +69,9 @@ class ArticleReaderViewModel(
     fun toggleReadAloud() {
         val state = _uiState.value
         val title = state.article?.title.orEmpty()
+        val publisher = state.article?.publisher.orEmpty()
         val body = state.plainText
-        speechController.toggleSpeech(title = title, body = body)
+        speechController.togglePlayPause(title = title, body = body, publisher = publisher)
     }
 
     fun openSummary() {

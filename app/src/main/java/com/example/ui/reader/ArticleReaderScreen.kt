@@ -1,7 +1,14 @@
 package com.example.ui.reader
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,9 +32,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,6 +87,13 @@ fun ArticleReaderScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        // Proceed regardless; MediaSession still works for Bluetooth/headset controls if denied.
+        viewModel.toggleReadAloud()
+    }
+
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val backgroundColor = MaterialTheme.colorScheme.background
@@ -115,7 +130,7 @@ fun ArticleReaderScreen(
                     .fillMaxSize()
                     .testTag("reader_content_list"),
                 contentPadding = PaddingValues(
-                    top = statusBarTop + 64.dp,
+                    top = statusBarTop + 20.dp,
                     bottom = navBarBottom + 128.dp,
                     start = 22.dp,
                     end = 22.dp,
@@ -211,40 +226,7 @@ fun ArticleReaderScreen(
                 }
             }
 
-            // Minimal top fade gradient with only a back button.
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to backgroundColor,
-                                0.7f to backgroundColor.copy(alpha = 0.88f),
-                                1.0f to Color.Transparent,
-                            )
-                        )
-                    )
-                    .padding(
-                        top = statusBarTop + 6.dp,
-                        bottom = 22.dp,
-                        start = 10.dp,
-                        end = 10.dp,
-                    ),
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("reader_back_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.cd_back),
-                        tint = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
-            }
-
-            // Seamless bottom fade gradient behind the floating toolbar and system nav bar.
+            // Seamless bottom fade gradient behind the floating controls and system nav bar.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -261,58 +243,148 @@ fun ArticleReaderScreen(
                     ),
             )
 
-            // Strictly ONLY TWO buttons floating at the bottom center: Read Aloud & Summarize.
-            val isSpeaking = speechState is SpeechState.Speaking || speechState is SpeechState.Initializing
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                tonalElevation = 6.dp,
-                shadowElevation = 8.dp,
+            // Bottom floating bar: plain borderless back icon at start + strictly two centered action buttons.
+            val isPlaying = speechState is SpeechState.Playing
+            val isPaused = speechState is SpeechState.Paused
+            val isInitializing = speechState is SpeechState.Initializing
+            val isSessionActive = isPlaying || isPaused || isInitializing
+            val rawProgress = when (val s = speechState) {
+                is SpeechState.Playing -> s.progress
+                is SpeechState.Paused -> s.progress
+                else -> 0f
+            }
+            val animatedProgress by animateFloatAsState(
+                targetValue = rawProgress.coerceIn(0f, 1f),
+                label = "speech_progress",
+            )
+
+            Box(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = navBarBottom + 18.dp)
-                    .testTag("reader_floating_toolbar"),
+                    .padding(bottom = navBarBottom + 18.dp),
             ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 6.dp)
+                        .testTag("reader_back_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_back),
+                        tint = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .testTag("reader_floating_toolbar"),
+                ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                 ) {
+                    val readButtonContainer = if (isPlaying || isPaused) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                    val readButtonContent = if (isPlaying || isPaused) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+
                     FilledTonalButton(
-                        onClick = viewModel::toggleReadAloud,
-                        enabled = uiState.plainText.isNotBlank() || isSpeaking,
+                        onClick = {
+                            if (speechState is SpeechState.Idle &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS,
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                viewModel.toggleReadAloud()
+                            }
+                        },
+                        enabled = uiState.plainText.isNotBlank() || isSessionActive,
                         shape = CircleShape,
                         colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = if (isSpeaking) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            contentColor = if (isSpeaking) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
+                            containerColor = readButtonContainer,
+                            contentColor = readButtonContent,
                         ),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                         modifier = Modifier.testTag("reader_read_aloud_button"),
                     ) {
-                        AnimatedContent(
-                            targetState = isSpeaking,
-                            label = "read_icon",
-                        ) { speaking ->
-                            Icon(
-                                imageVector = if (speaking) Icons.Filled.Stop else Icons.Filled.VolumeUp,
-                                contentDescription = stringResource(
-                                    if (speaking) R.string.cd_stop_reading else R.string.cd_read_aloud
-                                ),
-                                modifier = Modifier.size(18.dp),
-                            )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(26.dp),
+                        ) {
+                            when {
+                                isInitializing -> {
+                                    CircularProgressIndicator(
+                                        color = readButtonContent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                isPlaying || isPaused -> {
+                                    CircularProgressIndicator(
+                                        progress = { animatedProgress },
+                                        color = readButtonContent,
+                                        trackColor = readButtonContent.copy(alpha = 0.28f),
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("reader_read_progress_indicator"),
+                                    )
+                                }
+                            }
+                            AnimatedContent(
+                                targetState = when {
+                                    isPlaying -> "pause"
+                                    isPaused -> "resume"
+                                    else -> "read"
+                                },
+                                label = "read_icon",
+                            ) { mode ->
+                                when (mode) {
+                                    "pause" -> Icon(
+                                        imageVector = Icons.Filled.Pause,
+                                        contentDescription = stringResource(R.string.cd_pause_reading),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    "resume" -> Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = stringResource(R.string.cd_resume_reading),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    else -> Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = stringResource(R.string.cd_read_aloud),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = stringResource(
-                                if (isSpeaking) R.string.reader_stop else R.string.reader_read_aloud
+                                when {
+                                    isPlaying -> R.string.reader_pause
+                                    isPaused -> R.string.reader_resume
+                                    else -> R.string.reader_read_aloud
+                                }
                             ),
                             style = MaterialTheme.typography.labelLarge,
                         )
@@ -326,7 +398,7 @@ fun ArticleReaderScreen(
                             containerColor = MaterialTheme.colorScheme.surface,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                         ),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         modifier = Modifier.testTag("reader_summarize_button"),
                     ) {
                         Icon(
@@ -341,6 +413,7 @@ fun ArticleReaderScreen(
                         )
                     }
                 }
+            }
             }
         }
 

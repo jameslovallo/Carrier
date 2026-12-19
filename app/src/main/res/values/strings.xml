@@ -2,10 +2,10 @@
     <string name="app_name">Dayfeed</string>
 
     <!-- Header titles -->
-    <string name="header_todays_news">Today\'s news</string>
-    <string name="header_yesterdays_news">Yesterday\'s news</string>
-    <string name="header_weekday_news">%1$s\'s news</string>
-    <string name="header_date_news">%1$s\'s news</string>
+    <string name="header_todays_news">Today\'s News</string>
+    <string name="header_yesterdays_news">Yesterday\'s News</string>
+    <string name="header_weekday_news">%1$s\'s News</string>
+    <string name="header_date_news">%1$s\'s News</string>
 
     <!-- Content descriptions -->
     <string name="cd_settings">FreshRSS settings</string>
@@ -15,6 +15,8 @@
     <string name="cd_swipe_save">Save for later</string>
     <string name="cd_swipe_unpin">Unpin article</string>
     <string name="cd_read_aloud">Read aloud</string>
+    <string name="cd_pause_reading">Pause reading</string>
+    <string name="cd_resume_reading">Resume reading</string>
     <string name="cd_stop_reading">Stop reading</string>
     <string name="cd_summarize">Summarize with Gemini Nano</string>
     <string name="cd_toggle_password">Toggle password visibility</string>
@@ -50,7 +52,11 @@
     <!-- Article Reader -->
     <string name="reader_loading">Loading full article…</string>
     <string name="reader_read_aloud">Read</string>
+    <string name="reader_pause">Pause</string>
+    <string name="reader_resume">Resume</string>
     <string name="reader_stop">Stop</string>
+    <string name="media_channel_name">Article playback</string>
+    <string name="media_channel_description">Controls for articles read aloud</string>
     <string name="reader_summarize">Summarize</string>
     <string name="reader_summary_title">Summary</string>
     <string name="reader_summary_loading">Summarizing on device…</string>

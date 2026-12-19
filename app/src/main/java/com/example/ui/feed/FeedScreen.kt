@@ -220,7 +220,7 @@ fun FeedScreen(
                                 start = 20.dp,
                                 end = 20.dp,
                             ),
-                            verticalArrangement = Arrangement.spacedBy(28.dp),
+                            verticalArrangement = Arrangement.spacedBy(40.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             items(
@@ -307,25 +307,6 @@ fun FeedScreen(
                         )
                     }
                 }
-            }
-
-            // Subtle bottom fade so scrolling articles glide cleanly behind the system navigation bar.
-            if (navBarBottom > 0.dp) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(navBarBottom + 28.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.Transparent,
-                                    0.55f to backgroundColor.copy(alpha = 0.72f),
-                                    1.0f to backgroundColor.copy(alpha = 0.96f),
-                                )
-                            )
-                        ),
-                )
             }
         }
     }
