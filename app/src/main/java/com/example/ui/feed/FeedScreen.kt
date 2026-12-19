@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,7 +52,6 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -76,6 +76,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -166,15 +168,7 @@ fun FeedScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("feed_pull_refresh"),
-                indicator = {
-                    PullToRefreshDefaults.Indicator(
-                        state = pullState,
-                        isRefreshing = uiState.isRefreshing,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = (headerHeightDp - 26.dp).coerceAtLeast(0.dp)),
-                    )
-                },
+                indicator = {},
             ) {
                 when {
                     uiState.hasLoadedInitialState && uiState.articles.isEmpty() && !uiState.isConfigured -> {
@@ -299,16 +293,85 @@ fun FeedScreen(
                         )
                     }
 
+                    val totalArticles = uiState.articles.size
+                    val readArticles = remember(uiState.articles, uiState.sessionMarkedReadIds) {
+                        uiState.articles.count { article ->
+                            article.isRead ||
+                                (!article.isSaved && article.id in uiState.sessionMarkedReadIds)
+                        }
+                    }
+                    val readProgress = if (totalArticles > 0) {
+                        (readArticles.toFloat() / totalArticles.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val animatedReadProgress by animateFloatAsState(
+                        targetValue = readProgress,
+                        label = "feed_read_progress",
+                    )
+                    val pullFraction = pullState.distanceFraction.coerceIn(0f, 1f)
+                    val isPulling = !uiState.isRefreshing && pullFraction > 0.05f
+                    val actionContentDescription = when {
+                        uiState.isRefreshing || isPulling -> stringResource(R.string.cd_refreshing)
+                        totalArticles > 0 -> stringResource(
+                            R.string.cd_read_progress_settings,
+                            readArticles,
+                            totalArticles,
+                        )
+                        else -> stringResource(R.string.cd_settings)
+                    }
+
                     IconButton(
                         onClick = onOpenSettings,
-                        modifier = Modifier.testTag("settings_button"),
+                        modifier = Modifier
+                            .testTag("settings_button")
+                            .semantics { contentDescription = actionContentDescription },
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = stringResource(R.string.cd_settings),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp),
-                        )
+                        when {
+                            uiState.isRefreshing -> {
+                                CircularProgressIndicator(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .testTag("feed_refresh_indicator"),
+                                )
+                            }
+
+                            isPulling -> {
+                                CircularProgressIndicator(
+                                    progress = { pullFraction },
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .testTag("feed_pull_indicator"),
+                                )
+                            }
+
+                            totalArticles > 0 -> {
+                                CircularProgressIndicator(
+                                    progress = { animatedReadProgress },
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                    strokeWidth = 2.75.dp,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .testTag("feed_read_progress_indicator"),
+                                )
+                            }
+
+                            else -> {
+                                Icon(
+                                    imageVector = Icons.Outlined.Settings,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }

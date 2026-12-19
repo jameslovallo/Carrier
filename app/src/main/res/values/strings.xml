@@ -9,6 +9,8 @@
 
     <!-- Content descriptions -->
     <string name="cd_settings">FreshRSS settings</string>
+    <string name="cd_read_progress_settings">FreshRSS settings, %1$d of %2$d articles read</string>
+    <string name="cd_refreshing">Refreshing articles</string>
     <string name="cd_back">Back</string>
     <string name="cd_article_image">Article image</string>
     <string name="cd_saved_badge">Saved for later</string>
