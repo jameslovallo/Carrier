@@ -12,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -35,7 +36,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,6 +51,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,7 +76,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -224,27 +225,37 @@ fun FeedScreen(
                                 contentPadding = PaddingValues(
                                     top = (headerHeightDp - 16.dp).coerceAtLeast(0.dp),
                                     bottom = navBarBottom + 32.dp,
-                                    start = 8.dp,
-                                    end = 8.dp,
                                 ),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.Top,
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                items(
+                                itemsIndexed(
                                     items = uiState.articles,
-                                    key = { it.id },
-                                ) { article ->
+                                    key = { _, it -> it.id },
+                                ) { index, article ->
                                     val isSessionRead = !article.isSaved &&
                                         article.id in uiState.sessionMarkedReadIds
-                                    SwipeableArticleRow(
-                                        article = article,
-                                        isDimmed = isSessionRead,
-                                        onOpen = { onOpenArticle(article.id) },
-                                        onToggleSave = { viewModel.toggleSaved(article.id) },
+                                    Column(
                                         modifier = Modifier
                                             .widthIn(max = 640.dp)
                                             .fillMaxWidth(),
-                                    )
+                                    ) {
+                                        SwipeableArticleRow(
+                                            article = article,
+                                            isDimmed = isSessionRead,
+                                            onOpen = { onOpenArticle(article.id) },
+                                            onToggleSave = { viewModel.toggleSaved(article.id) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        if (index < uiState.articles.lastIndex) {
+                                            HorizontalDivider(
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp),
+                                            )
+                                        }
+                                    }
                                 }
 
                                 // One full viewport of trailing space so even the last article can scroll past the top to be marked read.
@@ -284,8 +295,6 @@ fun FeedScreen(
                     .padding(
                         top = statusBarTop + 10.dp,
                         bottom = 44.dp,
-                        start = 8.dp,
-                        end = 8.dp,
                     ),
             ) {
                 Row(
@@ -549,9 +558,8 @@ internal fun SwipeableArticleRow(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .clip(RoundedCornerShape(24.dp))
                     .background(bgColor)
-                    .padding(horizontal = 24.dp),
+                    .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Row(
@@ -584,7 +592,8 @@ internal fun SwipeableArticleRow(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) },
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .background(MaterialTheme.colorScheme.background),
         ) {
             ArticleCardContent(
                 article = article,
@@ -614,65 +623,59 @@ private fun ArticleCardContent(
         DateHeaderFormatter.compactTime(context, article.publishedAtMillis)
     }
 
-    Surface(
-        onClick = onOpen,
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 16.dp, vertical = 16.dp)
+            .alpha(alpha),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-                .alpha(alpha),
+        RemoteArticleImage(
+            imageUrl = article.imageUrl,
+            contentDescription = stringResource(R.string.cd_article_image),
+            cornerRadius = 16.dp,
+            aspectRatio = 16f / 10f,
+            bottomSpacing = 14.dp,
+        )
+
+        Text(
+            text = article.title,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            RemoteArticleImage(
-                imageUrl = article.imageUrl,
-                contentDescription = stringResource(R.string.cd_article_image),
-                cornerRadius = 16.dp,
-                aspectRatio = 16f / 10f,
-                bottomSpacing = 14.dp,
-            )
-
-            Text(
-                text = article.title,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (article.isSaved) {
-                    Icon(
-                        imageVector = Icons.Filled.Folder,
-                        contentDescription = stringResource(R.string.cd_saved_badge),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                }
-                Text(
-                    text = article.publisher,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+            if (article.isSaved) {
+                Icon(
+                    imageVector = Icons.Filled.Folder,
+                    contentDescription = stringResource(R.string.cd_saved_badge),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
                 )
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = timeLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                Spacer(modifier = Modifier.width(5.dp))
             }
+            Text(
+                text = article.publisher,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = timeLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

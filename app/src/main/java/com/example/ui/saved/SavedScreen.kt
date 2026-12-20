@@ -18,11 +18,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -124,25 +125,35 @@ fun SavedScreen(
                         contentPadding = PaddingValues(
                             top = (headerHeightDp - 16.dp).coerceAtLeast(0.dp),
                             bottom = navBarBottom + 32.dp,
-                            start = 8.dp,
-                            end = 8.dp,
                         ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.Top,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        items(
+                        itemsIndexed(
                             items = uiState.articles,
-                            key = { it.id },
-                        ) { article ->
-                            SwipeableArticleRow(
-                                article = article,
-                                isDimmed = false,
-                                onOpen = { onOpenArticle(article.id) },
-                                onToggleSave = { viewModel.toggleSaved(article.id) },
+                            key = { _, it -> it.id },
+                        ) { index, article ->
+                            Column(
                                 modifier = Modifier
                                     .widthIn(max = 640.dp)
                                     .fillMaxWidth(),
-                            )
+                            ) {
+                                SwipeableArticleRow(
+                                    article = article,
+                                    isDimmed = false,
+                                    onOpen = { onOpenArticle(article.id) },
+                                    onToggleSave = { viewModel.toggleSaved(article.id) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (index < uiState.articles.lastIndex) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -170,8 +181,6 @@ fun SavedScreen(
                     .padding(
                         top = statusBarTop + 10.dp,
                         bottom = 44.dp,
-                        start = 8.dp,
-                        end = 8.dp,
                     ),
             ) {
                 Row(
