@@ -531,7 +531,7 @@ class ArticleContentParser(
             .replace(FILE_SIZE_SUFFIX_REGEX, "")
             .replace(IMAGE_EXT_REGEX, "")
             .trimEnd('/')
-        return "${parsed.host.lowercase()}$normalizedPath"
+        return "${parsed.host.lowercase().removePrefix("www.")}$normalizedPath"
     }
 
     private fun pickLargestFromSrcset(srcset: String, baseUri: String): String? {
@@ -559,7 +559,7 @@ class ArticleContentParser(
     }
 
     companion object {
-        const val PARSER_VERSION = 2
+        const val PARSER_VERSION = 3
 
         private const val MAX_HTML_BYTES = 5 * 1024 * 1024 // 5 MB cap
         private const val MAX_HEAD_BYTES = 256L * 1024L // 256 KB head scan target
@@ -599,8 +599,12 @@ class ArticleContentParser(
         private val BYLINE_PREFIX_REGEX = Regex("""^By\s+[A-Z][\w.\-']+(?:\s+[A-Z][\w.\-']+){0,4}$""")
 
         private val CDN_SIZE_SEGMENT_REGEX = Regex("""/(?:w|h|width|height|resize|fit)_\d+[^/]*/|/\d{2,4}x\d{2,4}/""")
-        private val FILE_SIZE_SUFFIX_REGEX = Regex("""-\d{2,4}(?:x\d{2,4}|w|h)?(?=\.[a-z]{3,4}$)|_\d{2,4}(?=\.[a-z]{3,4}$)""")
-        private val IMAGE_EXT_REGEX = Regex("""\.(?:jpe?g|png|webp|avif)$""")
+        // Matches trailing resize/crop suffixes including stacked dimensions such as
+        // Futurecdn's `-1200-80.jpg` and WordPress's `-scaled.jpg`.
+        private val FILE_SIZE_SUFFIX_REGEX = Regex(
+            """(?:[_-]\d{2,4}(?:x\d{2,4})?|[_-]\d{2,4}[wh]|(?:-\d{2,4}){2,})(?=\.[a-z]{3,4}(?:\.[a-z]{3,4})?$)|-scaled(?=\.[a-z]{3,4}(?:\.[a-z]{3,4})?$)"""
+        )
+        private val IMAGE_EXT_REGEX = Regex("""\.(?:jpe?g|png|webp|avif)(?:\.(?:jpe?g|png|webp|avif))?$""")
         private val NON_ALNUM_REGEX = Regex("""[^a-z0-9\s]""")
         private val MULTI_SPACE_REGEX = Regex("""\s+""")
 

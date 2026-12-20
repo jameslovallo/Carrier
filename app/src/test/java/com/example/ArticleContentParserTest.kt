@@ -73,6 +73,61 @@ class ArticleContentParserTest {
     }
 
     @Test
+    fun `canonicalImageKey normalizes stacked size suffixes and extensions`() {
+        val og = parser.canonicalImageKey("https://cdn.mos.cms.futurecdn.net/abcXYZ-1200-80.jpg")
+        val body = parser.canonicalImageKey("https://cdn.mos.cms.futurecdn.net/abcXYZ-970-80.jpg")
+        assertEquals(og, body)
+
+        val plain = parser.canonicalImageKey("https://cdn.mos.cms.futurecdn.net/abcXYZ.jpg")
+        assertEquals(og, plain)
+
+        assertEquals(
+            parser.canonicalImageKey("https://example.com/uploads/photo-1024x576.jpg"),
+            parser.canonicalImageKey("https://www.example.com/uploads/photo-scaled.jpg"),
+        )
+        assertEquals(
+            parser.canonicalImageKey("https://example.com/uploads/photo.jpg"),
+            parser.canonicalImageKey("https://example.com/uploads/photo.jpg.webp"),
+        )
+    }
+
+    @Test
+    fun `deduplicates resized body image against hero and repeated body images`() {
+        val title = "Xbox Free Play Days batch"
+        val html = """
+            <html>
+              <head>
+                <meta property="og:image" content="https://cdn.mos.cms.futurecdn.net/freePlay-1200-80.jpg" />
+              </head>
+              <body>
+                <article>
+                  <h1>$title</h1>
+                  <p>Xbox Free Play Days is stacked this week with several major titles.</p>
+                  <figure>
+                    <img src="https://cdn.mos.cms.futurecdn.net/freePlay-970-80.jpg" alt="Free Play Days" />
+                  </figure>
+                  <p>Other games join the promotion later in the week across console and PC.</p>
+                  <figure>
+                    <img src="https://cdn.mos.cms.futurecdn.net/freePlay-1200-80.jpg" alt="Free Play Days" />
+                  </figure>
+                  <p>Players can try the full games during the limited weekend window.</p>
+                </article>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val result = parser.extractFromHtml(
+            html = html,
+            baseUrl = "https://www.windowscentral.com/gaming/xbox/free-play-days",
+            articleTitle = title,
+            existingHeroImageUrl = null,
+        )
+
+        assertTrue(result.blocks.none { it.type == ArticleBlock.TYPE_IMAGE })
+        assertTrue(result.plainText.contains("stacked this week"))
+    }
+
+    @Test
     fun `deserializeCached rejects older unversioned JSON cache`() {
         val oldCache = """[{"type":"paragraph","text":"old broken content","level":0}]"""
         assertNull(parser.deserializeCached(oldCache))
