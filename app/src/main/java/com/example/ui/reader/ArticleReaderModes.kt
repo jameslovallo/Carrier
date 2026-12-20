@@ -159,9 +159,7 @@ internal fun ReaderModeCapsule(
             )
 
             val isPlaySelected = selectedMode == ReaderMode.PLAY
-            val playLabel = stringResource(
-                if (isPlaySelected && isPlaying) R.string.reader_pause else R.string.reader_mode_play
-            )
+            val playLabel = stringResource(R.string.reader_mode_play)
             val playContentDesc = stringResource(
                 if (isPlaySelected && isPlaying) R.string.cd_reader_mode_pause else R.string.cd_reader_mode_play
             )
