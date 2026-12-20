@@ -69,6 +69,16 @@
     <string name="cd_subscription_icon">%1$s icon</string>
     <string name="cd_remove_subscription">Remove %1$s</string>
     <string name="cd_unread_count">%1$d unread</string>
+    <string name="cd_add_subscription">Add subscription</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_search_feeds">Search feeds</string>
+    <string name="cd_subscribed">Subscribed</string>
+    <string name="settings_add_subscription_title">Add subscription</string>
+    <string name="settings_add_subscription_hint">Search by topic or paste a website or RSS feed URL.</string>
+    <string name="settings_feed_search_placeholder">Search or enter URL</string>
+    <string name="settings_feed_searching">Finding feeds…</string>
+    <string name="settings_feed_search_empty">No matching feeds found.</string>
+    <string name="settings_subscribe_button">Subscribe</string>
 
     <!-- Article Reader -->
     <string name="reader_loading">Loading full article…</string>

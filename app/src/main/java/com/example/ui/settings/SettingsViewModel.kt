@@ -3,9 +3,11 @@ package com.example.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.remote.RemoteFeedSearchResult
 import com.example.data.remote.RemoteSubscription
 import com.example.data.repository.ArticleRepository
 import com.example.data.repository.SyncResult
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +24,14 @@ data class SettingsUiState(
     val isLoadingSubscriptions: Boolean = false,
     val subscriptionsError: String? = null,
     val removingSubscriptionIds: Set<String> = emptySet(),
+    val showAddSubscriptionSheet: Boolean = false,
+    val feedSearchQuery: String = "",
+    val feedSearchResults: List<RemoteFeedSearchResult> = emptyList(),
+    val isSearchingFeeds: Boolean = false,
+    val hasSearchedFeeds: Boolean = false,
+    val feedSearchError: String? = null,
+    val subscribingFeedUrls: Set<String> = emptySet(),
+    val subscribedFeedUrls: Set<String> = emptySet(),
     val serverUrl: String = "",
     val username: String = "",
     val apiPassword: String = "",
@@ -37,6 +47,8 @@ class SettingsViewModel(
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+
+    private var feedSearchJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -213,10 +225,12 @@ class SettingsViewModel(
             }
             val result = repository.unsubscribe(subscription.id)
             result.onSuccess {
+                val removedUrlKey = subscription.url.trimEnd('/').lowercase()
                 _uiState.update { state ->
                     state.copy(
                         subscriptions = state.subscriptions.filterNot { it.id == subscription.id },
                         removingSubscriptionIds = state.removingSubscriptionIds - subscription.id,
+                        subscribedFeedUrls = state.subscribedFeedUrls - removedUrlKey,
                     )
                 }
             }.onFailure { err ->
@@ -224,6 +238,101 @@ class SettingsViewModel(
                     state.copy(
                         removingSubscriptionIds = state.removingSubscriptionIds - subscription.id,
                         subscriptionsError = err.message ?: "Couldn't remove subscription.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun openAddSubscriptionSheet() {
+        _uiState.update {
+            it.copy(
+                showAddSubscriptionSheet = true,
+                feedSearchError = null,
+            )
+        }
+    }
+
+    fun dismissAddSubscriptionSheet() {
+        feedSearchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                showAddSubscriptionSheet = false,
+                feedSearchQuery = "",
+                feedSearchResults = emptyList(),
+                isSearchingFeeds = false,
+                hasSearchedFeeds = false,
+                feedSearchError = null,
+            )
+        }
+    }
+
+    fun onFeedSearchQueryChange(value: String) {
+        _uiState.update {
+            it.copy(
+                feedSearchQuery = value,
+                feedSearchError = null,
+            )
+        }
+    }
+
+    fun searchFeeds() {
+        val query = _uiState.value.feedSearchQuery.trim()
+        if (query.isEmpty()) return
+        feedSearchJob?.cancel()
+        feedSearchJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSearchingFeeds = true,
+                    hasSearchedFeeds = true,
+                    feedSearchError = null,
+                )
+            }
+            val result = repository.searchFeeds(query)
+            result.onSuccess { items ->
+                _uiState.update { state ->
+                    state.copy(
+                        feedSearchResults = items,
+                        isSearchingFeeds = false,
+                        feedSearchError = null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    state.copy(
+                        feedSearchResults = emptyList(),
+                        isSearchingFeeds = false,
+                        feedSearchError = err.message ?: "Unable to search feeds right now.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun subscribeToFeed(result: RemoteFeedSearchResult) {
+        val key = result.feedUrl.trimEnd('/').lowercase()
+        if (key in _uiState.value.subscribingFeedUrls) return
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    subscribingFeedUrls = state.subscribingFeedUrls + key,
+                    feedSearchError = null,
+                )
+            }
+            val outcome = repository.subscribe(result.feedUrl, result.title)
+            outcome.onSuccess {
+                _uiState.update { state ->
+                    state.copy(
+                        subscribingFeedUrls = state.subscribingFeedUrls - key,
+                        subscribedFeedUrls = state.subscribedFeedUrls + key,
+                    )
+                }
+                loadSubscriptions()
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    state.copy(
+                        subscribingFeedUrls = state.subscribingFeedUrls - key,
+                        feedSearchError = err.message ?: "Couldn't subscribe to this feed.",
                     )
                 }
             }

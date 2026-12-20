@@ -6,8 +6,10 @@ import com.example.data.local.CredentialStore
 import com.example.data.local.FreshRssCredentials
 import com.example.data.parser.ArticleBlock
 import com.example.data.parser.ArticleContentParser
+import com.example.data.remote.FeedDiscoveryClient
 import com.example.data.remote.FreshRssAuthException
 import com.example.data.remote.FreshRssClient
+import com.example.data.remote.RemoteFeedSearchResult
 import com.example.data.remote.RemoteSubscription
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -44,6 +46,7 @@ class ArticleRepository(
     private val credentialStore: CredentialStore,
     private val freshRssClient: FreshRssClient,
     private val contentParser: ArticleContentParser,
+    private val feedDiscoveryClient: FeedDiscoveryClient = FeedDiscoveryClient(),
 ) {
     private val syncMutex = Mutex()
     private val enrichSemaphore = Semaphore(4)
@@ -143,6 +146,34 @@ class ArticleRepository(
                 freshRssClient.fetchSubscriptions(baseUrl, activeToken)
             }
             Result.success(subs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun searchFeeds(query: String): Result<List<RemoteFeedSearchResult>> {
+        return try {
+            Result.success(feedDiscoveryClient.search(query))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun subscribe(feedUrl: String, title: String? = null): Result<Unit> {
+        val creds = credentialStore.getCredentials()
+        if (!creds.isConfigured) return Result.failure(IllegalStateException("Not connected."))
+        return try {
+            val (baseUrl, authToken) = ensureAuthToken(creds)
+            executeWithReauth(creds, baseUrl, authToken) { activeToken ->
+                val actionToken = freshRssClient.fetchActionToken(baseUrl, activeToken)
+                freshRssClient.subscribe(baseUrl, activeToken, actionToken, feedUrl, title)
+            }
+            syncArticles()
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

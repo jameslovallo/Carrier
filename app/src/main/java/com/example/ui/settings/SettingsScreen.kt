@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -174,6 +175,7 @@ fun SettingsScreen(
                         isLoading = uiState.isLoadingSubscriptions,
                         errorMessage = uiState.subscriptionsError,
                         removingIds = uiState.removingSubscriptionIds,
+                        onAdd = viewModel::openAddSubscriptionSheet,
                         onRetry = viewModel::loadSubscriptions,
                         onRemove = { pendingUnsubscribe = it },
                     )
@@ -249,6 +251,26 @@ fun SettingsScreen(
                     Text(stringResource(R.string.settings_cancel))
                 }
             },
+        )
+    }
+
+    if (uiState.showAddSubscriptionSheet) {
+        val existingFeedUrls = remember(uiState.subscriptions) {
+            uiState.subscriptions.map { it.url.trimEnd('/').lowercase() }.toSet()
+        }
+        AddSubscriptionBottomSheet(
+            query = uiState.feedSearchQuery,
+            results = uiState.feedSearchResults,
+            isSearching = uiState.isSearchingFeeds,
+            hasSearched = uiState.hasSearchedFeeds,
+            errorMessage = uiState.feedSearchError,
+            existingFeedUrls = existingFeedUrls,
+            subscribingFeedUrls = uiState.subscribingFeedUrls,
+            subscribedFeedUrls = uiState.subscribedFeedUrls,
+            onQueryChange = viewModel::onFeedSearchQueryChange,
+            onSearch = viewModel::searchFeeds,
+            onSubscribe = viewModel::subscribeToFeed,
+            onDismiss = viewModel::dismissAddSubscriptionSheet,
         )
     }
 }
@@ -411,6 +433,7 @@ private fun SubscriptionsCard(
     isLoading: Boolean,
     errorMessage: String?,
     removingIds: Set<String>,
+    onAdd: () -> Unit,
     onRetry: () -> Unit,
     onRemove: (RemoteSubscription) -> Unit,
 ) {
@@ -425,7 +448,7 @@ private fun SubscriptionsCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 14.dp),
+                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -434,11 +457,14 @@ private fun SubscriptionsCard(
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                if (subscriptions.isNotEmpty()) {
-                    Text(
-                        text = subscriptions.size.toString(),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                IconButton(
+                    onClick = onAdd,
+                    modifier = Modifier.testTag("add_subscription_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = stringResource(R.string.cd_add_subscription),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -603,7 +629,7 @@ private fun SubscriptionRow(
 }
 
 @Composable
-private fun RemoteSiteIcon(
+internal fun RemoteSiteIcon(
     iconUrl: String?,
     contentDescription: String,
     size: Dp,

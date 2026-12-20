@@ -306,6 +306,42 @@ class FreshRssClient(
         }.sortedBy { it.title.lowercase() }
     }
 
+    suspend fun subscribe(
+        baseUrl: String,
+        authToken: String,
+        actionToken: String,
+        feedUrl: String,
+        title: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val cleanFeedUrl = feedUrl.trim().removePrefix("feed/")
+        if (!isSafeWebUrl(cleanFeedUrl)) {
+            throw FreshRssUrlException("Invalid feed URL.")
+        }
+        val bodyBuilder = FormBody.Builder()
+            .add("ac", "subscribe")
+            .add("s", "feed/$cleanFeedUrl")
+            .add("T", actionToken)
+        if (!title.isNullOrBlank()) {
+            bodyBuilder.add("t", title.trim())
+        }
+
+        val request = Request.Builder()
+            .url("$baseUrl/reader/api/0/subscription/edit")
+            .post(bodyBuilder.build())
+            .header("Authorization", "GoogleLogin auth=$authToken")
+            .header("User-Agent", USER_AGENT)
+            .build()
+
+        okHttpClient.newCall(request).execute().use { response ->
+            if (response.code == 401 || response.code == 403) {
+                throw FreshRssAuthException("Session expired.")
+            }
+            if (!response.isSuccessful) {
+                throw IOException("Failed to subscribe (HTTP ${response.code})")
+            }
+        }
+    }
+
     suspend fun unsubscribe(
         baseUrl: String,
         authToken: String,

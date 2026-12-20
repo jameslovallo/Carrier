@@ -1,0 +1,70 @@
+package com.example
+
+import com.example.data.remote.FeedDiscoveryClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FeedDiscoveryClientTest {
+
+    private val client = FeedDiscoveryClient()
+
+    @Test
+    fun `looksLikeUrlOrDomain distinguishes URLs and domains from search phrases`() {
+        assertTrue(client.looksLikeUrlOrDomain("theverge.com"))
+        assertTrue(client.looksLikeUrlOrDomain("https://www.theguardian.com/world/rss"))
+        assertTrue(client.looksLikeUrlOrDomain("daringfireball.net/feeds/main"))
+        assertTrue(client.looksLikeUrlOrDomain("feed://example.com/rss.xml"))
+
+        assertFalse(client.looksLikeUrlOrDomain("the verge"))
+        assertFalse(client.looksLikeUrlOrDomain("technology news"))
+        assertFalse(client.looksLikeUrlOrDomain("recipes"))
+    }
+
+    @Test
+    fun `discoverFeedsFromHtml extracts RSS and Atom alternate links`() {
+        val html = """
+            <html>
+              <head>
+                <title>Example Tech</title>
+                <link rel="icon" href="/assets/favicon.png" />
+                <link rel="alternate" type="application/rss+xml" title="Example Tech RSS" href="/rss.xml" />
+                <link rel="alternate" type="application/atom+xml" title="Atom" href="https://example.com/atom.xml" />
+              </head>
+            </html>
+        """.trimIndent()
+
+        val feeds = client.discoverFeedsFromHtml(html, "https://example.com/")
+        assertEquals(2, feeds.size)
+        assertEquals("https://example.com/rss.xml", feeds[0].feedUrl)
+        assertEquals("Example Tech RSS", feeds[0].title)
+        assertEquals("https://example.com/assets/favicon.png", feeds[0].iconUrl)
+        assertEquals("https://example.com/atom.xml", feeds[1].feedUrl)
+        assertEquals("Example Tech — Atom", feeds[1].title)
+    }
+
+    @Test
+    fun `parseFeedMetadata extracts title, description, site URL, and icon`() {
+        val rss = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0">
+              <channel>
+                <title>Nightly Notes</title>
+                <link>https://notes.example.org/</link>
+                <description>Short essays on software and craft.</description>
+                <image>
+                  <url>https://notes.example.org/logo.png</url>
+                </image>
+              </channel>
+            </rss>
+        """.trimIndent()
+
+        assertTrue(client.isFeedDocument("application/rss+xml", rss))
+        val parsed = client.parseFeedMetadata(rss, "https://notes.example.org/feed.xml")
+        assertEquals("Nightly Notes", parsed.title)
+        assertEquals("https://notes.example.org/", parsed.siteUrl)
+        assertEquals("Short essays on software and craft.", parsed.description)
+        assertEquals("https://notes.example.org/logo.png", parsed.iconUrl)
+    }
+}
