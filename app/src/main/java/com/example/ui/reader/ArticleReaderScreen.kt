@@ -6,9 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,41 +20,33 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -66,15 +56,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ai.SpeechState
-import com.example.ai.SummaryState
 import com.example.data.parser.ArticleBlock
 import com.example.ui.components.RemoteArticleImage
 import com.example.ui.util.DateHeaderFormatter
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,6 +77,13 @@ fun ArticleReaderScreen(
     val speechState by viewModel.speechState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+
+    val pagerState = rememberPagerState(
+        initialPage = uiState.selectedMode.ordinal,
+        pageCount = { ReaderMode.entries.size },
+    )
+    val capsuleMode = ReaderMode.entries[pagerState.currentPage.coerceIn(0, ReaderMode.entries.lastIndex)]
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -97,6 +95,20 @@ fun ArticleReaderScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val backgroundColor = MaterialTheme.colorScheme.background
+
+    // Stop playback and MediaSession immediately as soon as the user swipes away from Play mode.
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage != ReaderMode.PLAY.ordinal) {
+            viewModel.stopPlayback()
+        }
+    }
+
+    // Trigger mode-specific work (such as loading inline summary) only when the pager settles,
+    // so jumping directly between Full text and Play never kicks off summarization unnecessarily.
+    LaunchedEffect(pagerState.settledPage) {
+        val settledMode = ReaderMode.entries[pagerState.settledPage.coerceIn(0, ReaderMode.entries.lastIndex)]
+        viewModel.selectMode(settledMode)
+    }
 
     LaunchedEffect(speechState) {
         when (speechState) {
@@ -123,113 +135,37 @@ fun ArticleReaderScreen(
     ) { _ ->
         Box(modifier = Modifier.fillMaxSize()) {
             val article = uiState.article
-            val heroUrl = uiState.heroImageUrl
 
-            LazyColumn(
+            HorizontalPager(
+                state = pagerState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .testTag("reader_content_list"),
-                contentPadding = PaddingValues(
-                    top = statusBarTop + 20.dp,
-                    bottom = navBarBottom + 96.dp,
-                    start = 24.dp,
-                    end = 24.dp,
-                ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (article != null) {
-                    item(key = "header_meta") {
-                        Column(
-                            modifier = Modifier
-                                .widthIn(max = 640.dp)
-                                .fillMaxWidth(),
-                        ) {
-                            val timeText = remember(article.publishedAtMillis, context) {
-                                DateHeaderFormatter.compactTime(context, article.publishedAtMillis)
-                            }
-                            Text(
-                                text = "${article.publisher} · $timeText",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = article.title,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onBackground,
-                            )
-                            Spacer(modifier = Modifier.height(20.dp))
-
-                            RemoteArticleImage(
-                                imageUrl = heroUrl,
-                                contentDescription = stringResource(R.string.cd_article_image),
-                                cornerRadius = 24.dp,
-                                aspectRatio = 16f / 10f,
-                                bottomSpacing = 24.dp,
-                            )
-                        }
-                    }
-                }
-
-                when {
-                    uiState.isLoading -> {
-                        item(key = "loading") {
-                            Box(
-                                modifier = Modifier
-                                    .widthIn(max = 640.dp)
-                                    .fillMaxWidth()
-                                    .padding(vertical = 48.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    CircularProgressIndicator()
-                                    Text(
-                                        text = stringResource(R.string.reader_loading),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    uiState.blocks.isEmpty() -> {
-                        item(key = "empty") {
-                            Text(
-                                text = stringResource(R.string.reader_no_content),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .widthIn(max = 640.dp)
-                                    .fillMaxWidth()
-                                    .padding(vertical = 24.dp),
-                            )
-                        }
-                    }
-
-                    else -> {
-                        itemsIndexed(
-                            items = uiState.blocks,
-                            key = { index, block -> "${index}_${block.type}_${block.text.hashCode()}" },
-                        ) { _, block ->
-                            ArticleBlockItem(
-                                block = block,
-                                modifier = Modifier
-                                    .widthIn(max = 640.dp)
-                                    .fillMaxWidth(),
-                            )
-                        }
-                    }
+                    .testTag("reader_mode_pager"),
+            ) { page ->
+                when (ReaderMode.entries[page]) {
+                    ReaderMode.FULL_TEXT -> FullTextPageContent(
+                        uiState = uiState,
+                        statusBarTop = statusBarTop,
+                        navBarBottom = navBarBottom,
+                    )
+                    ReaderMode.SUMMARY -> SummaryPageContent(
+                        uiState = uiState,
+                        statusBarTop = statusBarTop,
+                        navBarBottom = navBarBottom,
+                    )
+                    ReaderMode.PLAY -> PlayPageContent(
+                        uiState = uiState,
+                        speechState = speechState,
+                        statusBarTop = statusBarTop,
+                        navBarBottom = navBarBottom,
+                        onSeekToOffset = viewModel::seekToSegment,
+                    )
                 }
             }
 
             val isPlaying = speechState is SpeechState.Playing
             val isPaused = speechState is SpeechState.Paused
-            val isInitializing = speechState is SpeechState.Initializing
-            val isSessionActive = isPlaying || isPaused || isInitializing
+            val isSessionActive = isPlaying || isPaused
             val rawProgress = when (val s = speechState) {
                 is SpeechState.Playing -> s.progress
                 is SpeechState.Paused -> s.progress
@@ -240,7 +176,7 @@ fun ArticleReaderScreen(
                 label = "speech_progress",
             )
 
-            // Standard Material 3 docked bottom toolbar extending seamlessly below the system drag handle.
+            // Standard Material 3 docked bottom toolbar with the linked Full text / Summary / Play capsule.
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 tonalElevation = 3.dp,
@@ -250,9 +186,21 @@ fun ArticleReaderScreen(
                     .testTag("reader_bottom_toolbar"),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                    )
+                    if (capsuleMode == ReaderMode.PLAY && isSessionActive) {
+                        LinearProgressIndicator(
+                            progress = { animatedProgress },
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .testTag("reader_read_progress_indicator"),
+                        )
+                    } else {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -278,131 +226,35 @@ fun ArticleReaderScreen(
                                 )
                             }
 
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                val readButtonContainer = if (isPlaying || isPaused) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                }
-                                val readButtonContent = if (isPlaying || isPaused) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                }
-
-                                FilledTonalButton(
-                                    onClick = {
-                                        if (speechState is SpeechState.Idle &&
-                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                            ContextCompat.checkSelfPermission(
-                                                context,
-                                                Manifest.permission.POST_NOTIFICATIONS,
-                                            ) != PackageManager.PERMISSION_GRANTED
-                                        ) {
-                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        } else {
-                                            viewModel.toggleReadAloud()
-                                        }
-                                    },
-                                    enabled = uiState.plainText.isNotBlank() || isSessionActive,
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = readButtonContainer,
-                                        contentColor = readButtonContent,
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                                    modifier = Modifier.testTag("reader_read_aloud_button"),
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.size(24.dp),
-                                    ) {
-                                        when {
-                                            isInitializing -> {
-                                                CircularProgressIndicator(
-                                                    color = readButtonContent,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                )
-                                            }
-                                            isPlaying || isPaused -> {
-                                                CircularProgressIndicator(
-                                                    progress = { animatedProgress },
-                                                    color = readButtonContent,
-                                                    trackColor = readButtonContent.copy(alpha = 0.28f),
-                                                    strokeWidth = 2.5.dp,
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .testTag("reader_read_progress_indicator"),
-                                                )
-                                            }
-                                        }
-                                        AnimatedContent(
-                                            targetState = when {
-                                                isPlaying -> "pause"
-                                                isPaused -> "resume"
-                                                else -> "read"
-                                            },
-                                            label = "read_icon",
-                                        ) { mode ->
-                                            when (mode) {
-                                                "pause" -> Icon(
-                                                    imageVector = Icons.Filled.Pause,
-                                                    contentDescription = stringResource(R.string.cd_pause_reading),
-                                                    modifier = Modifier.size(14.dp),
-                                                )
-                                                "resume" -> Icon(
-                                                    imageVector = Icons.Filled.PlayArrow,
-                                                    contentDescription = stringResource(R.string.cd_resume_reading),
-                                                    modifier = Modifier.size(14.dp),
-                                                )
-                                                else -> Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                                    contentDescription = stringResource(R.string.cd_read_aloud),
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        }
+                            ReaderModeCapsule(
+                                selectedMode = capsuleMode,
+                                speechState = speechState,
+                                enabled = uiState.plainText.isNotBlank() || !uiState.speechDocument.isEmpty,
+                                onSelectMode = { mode ->
+                                    if (mode != ReaderMode.PLAY) {
+                                        viewModel.stopPlayback()
                                     }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = stringResource(
-                                            when {
-                                                isPlaying -> R.string.reader_pause
-                                                isPaused -> R.string.reader_resume
-                                                else -> R.string.reader_read_aloud
-                                            }
-                                        ),
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
-                                }
-
-                                FilledTonalButton(
-                                    onClick = viewModel::openSummary,
-                                    enabled = uiState.plainText.isNotBlank(),
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                                    modifier = Modifier.testTag("reader_summarize_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
-                                        contentDescription = stringResource(R.string.cd_summarize),
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = stringResource(R.string.reader_summarize),
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
-                                }
-                            }
+                                    if (mode == ReaderMode.SUMMARY) {
+                                        viewModel.ensureSummaryLoaded()
+                                    }
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(mode.ordinal)
+                                    }
+                                },
+                                onTogglePlayPause = {
+                                    if (speechState is SpeechState.Idle &&
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.POST_NOTIFICATIONS,
+                                        ) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        viewModel.toggleReadAloud()
+                                    }
+                                },
+                            )
 
                             IconButton(
                                 onClick = {
@@ -436,12 +288,117 @@ fun ArticleReaderScreen(
                 }
             }
         }
+    }
+}
 
-        if (uiState.showSummarySheet) {
-            SummaryBottomSheet(
-                summaryState = uiState.summaryState,
-                onDismiss = viewModel::dismissSummarySheet,
-            )
+@Composable
+private fun FullTextPageContent(
+    uiState: ArticleReaderUiState,
+    statusBarTop: Dp,
+    navBarBottom: Dp,
+) {
+    val context = LocalContext.current
+    val article = uiState.article
+    val heroUrl = uiState.heroImageUrl
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("reader_content_list"),
+        contentPadding = PaddingValues(
+            top = statusBarTop + 20.dp,
+            bottom = navBarBottom + 96.dp,
+            start = 24.dp,
+            end = 24.dp,
+        ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (article != null) {
+            item(key = "header_meta") {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth(),
+                ) {
+                    val timeText = remember(article.publishedAtMillis, context) {
+                        DateHeaderFormatter.compactTime(context, article.publishedAtMillis)
+                    }
+                    Text(
+                        text = "${article.publisher} · $timeText",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = article.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    RemoteArticleImage(
+                        imageUrl = heroUrl,
+                        contentDescription = stringResource(R.string.cd_article_image),
+                        cornerRadius = 24.dp,
+                        aspectRatio = 16f / 10f,
+                        bottomSpacing = 24.dp,
+                    )
+                }
+            }
+        }
+
+        when {
+            uiState.isLoading -> {
+                item(key = "loading") {
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator()
+                            Text(
+                                text = stringResource(R.string.reader_loading),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            uiState.blocks.isEmpty() -> {
+                item(key = "empty") {
+                    Text(
+                        text = stringResource(R.string.reader_no_content),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                    )
+                }
+            }
+
+            else -> {
+                itemsIndexed(
+                    items = uiState.blocks,
+                    key = { index, block -> "${index}_${block.type}_${block.text.hashCode()}" },
+                ) { _, block ->
+                    ArticleBlockItem(
+                        block = block,
+                        modifier = Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxWidth(),
+                    )
+                }
+            }
         }
     }
 }
@@ -451,7 +408,6 @@ private fun ArticleBlockItem(
     block: ArticleBlock,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     when (block.type) {
         ArticleBlock.TYPE_HEADING -> {
             Spacer(modifier = Modifier.height(10.dp))
@@ -554,177 +510,6 @@ private fun ArticleBlockItem(
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = modifier.padding(vertical = 8.dp),
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SummaryBottomSheet(
-    summaryState: SummaryState,
-    onDismiss: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp)
-                .testTag("summary_sheet"),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.AutoAwesome,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-                Text(
-                    text = stringResource(R.string.reader_summary_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            val badgeRes = if (summaryState is SummaryState.Ready && summaryState.isExtractiveFallback) {
-                R.string.reader_summary_badge_quick
-            } else {
-                R.string.reader_summary_badge
-            }
-            Text(
-                text = stringResource(badgeRes),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(20.dp))
-
-            when (summaryState) {
-                SummaryState.Idle, SummaryState.Checking, SummaryState.Summarizing -> {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = stringResource(R.string.reader_summary_loading),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                is SummaryState.Downloading -> {
-                    val pct = summaryState.progressPercent
-                    if (pct != null) {
-                        LinearProgressIndicator(
-                            progress = { pct / 100f },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = stringResource(R.string.reader_summary_downloading, pct),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = stringResource(R.string.reader_summary_downloading_unknown),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                is SummaryState.Streaming -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        summaryState.bullets.forEach { bullet ->
-                            Row(
-                                verticalAlignment = Alignment.Top,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = "•",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(end = 12.dp),
-                                )
-                                Text(
-                                    text = bullet,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                        )
-                    }
-                }
-
-                is SummaryState.Ready -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        summaryState.bullets.forEach { bullet ->
-                            Row(
-                                verticalAlignment = Alignment.Top,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = "•",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(end = 12.dp),
-                                )
-                                Text(
-                                    text = bullet,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                is SummaryState.Unavailable -> {
-                    val text = if (!summaryState.detail.isNullOrBlank()) {
-                        stringResource(R.string.reader_summary_unavailable_detail, summaryState.detail)
-                    } else {
-                        stringResource(R.string.reader_summary_unavailable)
-                    }
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                SummaryState.EmptyContent -> {
-                    Text(
-                        text = stringResource(R.string.reader_summary_empty_content),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                is SummaryState.Error -> {
-                    Text(
-                        text = stringResource(R.string.reader_summary_error, summaryState.message),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
         }
     }
 }

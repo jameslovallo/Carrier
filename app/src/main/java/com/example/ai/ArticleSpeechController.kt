@@ -18,6 +18,8 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -33,10 +35,46 @@ import java.util.UUID
 sealed interface SpeechState {
     data object Idle : SpeechState
     data object Initializing : SpeechState
-    data class Playing(val progress: Float) : SpeechState
-    data class Paused(val progress: Float) : SpeechState
+    data class Playing(
+        val progress: Float,
+        val highlightStart: Int = -1,
+        val highlightEnd: Int = -1,
+        val isFallbackTiming: Boolean = false,
+    ) : SpeechState
+
+    data class Paused(
+        val progress: Float,
+        val highlightStart: Int = -1,
+        val highlightEnd: Int = -1,
+    ) : SpeechState
+
     data object Unavailable : SpeechState
     data object Error : SpeechState
+}
+
+data class SpeechWordRange(
+    val start: Int,
+    val end: Int,
+)
+
+data class SpeechTextSegment(
+    val blockIndex: Int,
+    val isTitle: Boolean,
+    val text: String,
+    val startOffset: Int,
+    val endOffset: Int,
+)
+
+data class SpeechDocument(
+    val title: String,
+    val fullText: String,
+    val segments: List<SpeechTextSegment>,
+) {
+    val isEmpty: Boolean get() = fullText.isBlank()
+
+    companion object {
+        val Empty = SpeechDocument(title = "", fullText = "", segments = emptyList())
+    }
 }
 
 internal data class SpeechChunk(
@@ -45,11 +83,58 @@ internal data class SpeechChunk(
 )
 
 /**
- * Splits article text into sentence-sized chunks with character offsets so pause/resume and
- * word-level progress stay smooth and deterministic.
+ * Splits article text into sentence-sized chunks with character offsets and computes word ranges
+ * so pause/resume and word-level highlighting stay smooth across all Android TTS engines.
  */
 internal object SpeechChunkPlanner {
     private const val DEFAULT_MAX_CHUNK_CHARS = 280
+    private const val BASE_CHARS_PER_SEC = 14.8
+
+    fun buildDocument(
+        title: String,
+        bodyBlocks: List<Pair<Int, String>>,
+    ): SpeechDocument {
+        val cleanTitle = title.trim()
+        val builder = StringBuilder()
+        val segments = mutableListOf<SpeechTextSegment>()
+
+        if (cleanTitle.isNotEmpty()) {
+            val start = builder.length
+            builder.append(cleanTitle)
+            val end = builder.length
+            segments += SpeechTextSegment(
+                blockIndex = -1,
+                isTitle = true,
+                text = cleanTitle,
+                startOffset = start,
+                endOffset = end,
+            )
+        }
+
+        bodyBlocks.forEach { (blockIndex, rawText) ->
+            val clean = rawText.trim()
+            if (clean.isEmpty()) return@forEach
+            if (builder.isNotEmpty()) {
+                builder.append("\n\n")
+            }
+            val start = builder.length
+            builder.append(clean)
+            val end = builder.length
+            segments += SpeechTextSegment(
+                blockIndex = blockIndex,
+                isTitle = false,
+                text = clean,
+                startOffset = start,
+                endOffset = end,
+            )
+        }
+
+        return SpeechDocument(
+            title = cleanTitle,
+            fullText = builder.toString(),
+            segments = segments,
+        )
+    }
 
     fun split(text: String, maxChunkLength: Int = DEFAULT_MAX_CHUNK_CHARS): List<SpeechChunk> {
         val cleaned = text.trim()
@@ -80,6 +165,64 @@ internal object SpeechChunkPlanner {
         return result
     }
 
+    fun wordRanges(text: String, baseOffset: Int = 0): List<SpeechWordRange> {
+        if (text.isEmpty()) return emptyList()
+        val ranges = mutableListOf<SpeechWordRange>()
+        var i = 0
+        val length = text.length
+        while (i < length) {
+            while (i < length && text[i].isWhitespace()) i++
+            if (i >= length) break
+            val wordStart = i
+            while (i < length && !text[i].isWhitespace()) i++
+            ranges += SpeechWordRange(start = baseOffset + wordStart, end = baseOffset + i)
+        }
+        return ranges
+    }
+
+    fun expandToWordBounds(fullText: String, start: Int, end: Int): SpeechWordRange {
+        if (fullText.isEmpty()) return SpeechWordRange(0, 0)
+        val safeStart = start.coerceIn(0, fullText.length - 1)
+        if (end > start && start >= 0 && start < fullText.length) {
+            var s = start.coerceIn(0, fullText.length - 1)
+            var e = end.coerceIn(s + 1, fullText.length)
+            while (s < e && fullText[s].isWhitespace()) s++
+            while (e > s && fullText[e - 1].isWhitespace()) e--
+            if (e > s) return SpeechWordRange(s, e)
+        }
+        var s = safeStart
+        var e = safeStart
+        while (s > 0 && !fullText[s - 1].isWhitespace()) s--
+        while (e < fullText.length && !fullText[e].isWhitespace()) e++
+        if (e <= s) {
+            e = (s + 1).coerceAtMost(fullText.length)
+        }
+        return SpeechWordRange(s, e)
+    }
+
+    fun firstWordAtOrAfter(fullText: String, offset: Int): SpeechWordRange? {
+        if (fullText.isEmpty()) return null
+        var s = offset.coerceIn(0, fullText.length)
+        while (s < fullText.length && fullText[s].isWhitespace()) s++
+        if (s >= fullText.length) return null
+        var e = s
+        while (e < fullText.length && !fullText[e].isWhitespace()) e++
+        return SpeechWordRange(s, e)
+    }
+
+    fun estimateWordDurationMs(word: String, speechRate: Float = 1f): Long {
+        val safeRate = speechRate.coerceIn(0.5f, 2.5f)
+        val charWeight = word.length.coerceIn(2, 16)
+        val baseMs = (charWeight / BASE_CHARS_PER_SEC) * 1000.0
+        val punctuationBonus = when (word.lastOrNull()) {
+            '.', '!', '?' -> 210.0
+            ';', ':', '—' -> 130.0
+            ',' -> 90.0
+            else -> 0.0
+        }
+        return (((baseMs + punctuationBonus) / safeRate).toLong()).coerceIn(95L, 1_100L)
+    }
+
     fun progressForOffset(offset: Int, totalLength: Int): Float {
         if (totalLength <= 0) return 0f
         return (offset.toFloat() / totalLength.toFloat()).coerceIn(0f, 1f)
@@ -107,30 +250,46 @@ internal object SpeechChunkPlanner {
 }
 
 /**
- * Reads article text aloud with Pause/Resume support using Android's default system TTS voice,
- * exposes a system [MediaSession] (lock screen, shade, Bluetooth/headset controls), requests
- * audio focus, and tracks smooth real-time progress.
+ * Reads article text aloud using Android's system TextToSpeech with resilient cross-OEM engine
+ * discovery, language/voice fallbacks, MediaSession + audio focus management, and smooth
+ * word-level highlighting (falling back to estimated timing if an OEM engine omits onRangeStart).
  */
 class ArticleSpeechController(private val context: Context) {
 
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     private var tts: TextToSpeech? = null
+    private var initGeneration = 0
+    private var candidateEngines: List<String?> = emptyList()
+    private var nextEngineIndex = 0
     private var isInitialized = false
     private var isReleased = false
     private var pendingStart = false
+    private var hasRetriedSpeakFailure = false
 
     private var currentTitle: String = ""
     private var currentPublisher: String = ""
+    private var currentDocument: SpeechDocument = SpeechDocument.Empty
     private var fullText: String = ""
     private var chunks: List<SpeechChunk> = emptyList()
     private var currentCharOffset: Int = 0
+    private var currentHighlightStart: Int = -1
+    private var currentHighlightEnd: Int = -1
     private var sessionId: String = ""
-    private var lastUtteranceStartOffset: Int = 0
     private var totalUtterancesInRun: Int = 0
     private var completedUtterancesInRun: Int = 0
+
+    // Per-utterance word highlighting & OEM fallback state (main thread).
+    private var activeUtteranceId: String = ""
+    private var activeUtteranceStartOffset: Int = 0
+    private var activeUtteranceText: String = ""
+    private var activeUtteranceReceivedRange: Boolean = false
+    private var engineReportsWordRanges: Boolean = false
+    private var activeWordRanges: List<SpeechWordRange> = emptyList()
+    private var activeWordIndex: Int = 0
 
     private var mediaSession: MediaSession? = null
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -139,11 +298,61 @@ class ArticleSpeechController(private val context: Context) {
     private val _state = MutableStateFlow<SpeechState>(SpeechState.Idle)
     val state: StateFlow<SpeechState> = _state.asStateFlow()
 
+    private val initTimeoutRunnable = Runnable {
+        if (!isReleased && !isInitialized && pendingStart) {
+            tryNextEngineOrFail()
+        }
+    }
+
+    private val fallbackWordRunnable = object : Runnable {
+        override fun run() {
+            if (isReleased || _state.value !is SpeechState.Playing) return
+            if (activeUtteranceReceivedRange) return
+            val words = activeWordRanges
+            if (activeWordIndex >= words.size) return
+
+            val word = words[activeWordIndex]
+            currentCharOffset = maxOf(currentCharOffset, word.start)
+            currentHighlightStart = word.start
+            currentHighlightEnd = word.end
+            val progress = SpeechChunkPlanner.progressForOffset(word.start, fullText.length)
+            _state.value = SpeechState.Playing(
+                progress = progress,
+                highlightStart = word.start,
+                highlightEnd = word.end,
+                isFallbackTiming = true,
+            )
+            updateMediaSessionState(PlaybackState.STATE_PLAYING, progress)
+
+            val wordText = runCatching {
+                fullText.substring(word.start.coerceIn(0, fullText.length), word.end.coerceIn(0, fullText.length))
+            }.getOrDefault("")
+            activeWordIndex++
+            if (activeWordIndex < words.size) {
+                mainHandler.postDelayed(
+                    this,
+                    SpeechChunkPlanner.estimateWordDurationMs(wordText, DEFAULT_SPEECH_RATE),
+                )
+            }
+        }
+    }
+
     private val mediaActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                ACTION_PLAY_PAUSE -> togglePlayPause(currentTitle, fullText, currentPublisher)
+                ACTION_PLAY_PAUSE -> {
+                    if (currentDocument.isEmpty) {
+                        togglePlayPause(currentTitle, fullText, currentPublisher)
+                    } else {
+                        togglePlayPause(currentDocument, currentPublisher)
+                    }
+                }
                 ACTION_STOP -> stopAndReset()
+                AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
+                    if (_state.value is SpeechState.Playing) {
+                        pause()
+                    }
+                }
             }
         }
     }
@@ -153,72 +362,160 @@ class ArticleSpeechController(private val context: Context) {
             AudioManager.AUDIOFOCUS_LOSS,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (_state.value is SpeechState.Playing) {
-                    pause()
+                mainHandler.post {
+                    if (_state.value is SpeechState.Playing) {
+                        pause()
+                    }
                 }
+            }
+        }
+    }
+
+    fun togglePlayPause(document: SpeechDocument, publisher: String = "") {
+        if (document.isEmpty) return
+        when (_state.value) {
+            is SpeechState.Playing, is SpeechState.Initializing -> pause()
+            is SpeechState.Paused -> {
+                if (fullText.isNotEmpty() && fullText == document.fullText) {
+                    resume()
+                } else {
+                    startNew(document, publisher)
+                }
+            }
+            SpeechState.Idle, SpeechState.Error, SpeechState.Unavailable -> {
+                startNew(document, publisher)
             }
         }
     }
 
     fun togglePlayPause(title: String, body: String, publisher: String = "") {
-        when (_state.value) {
-            is SpeechState.Playing -> pause()
-            is SpeechState.Initializing -> pause()
-            is SpeechState.Paused -> {
-                if (fullText.isNotEmpty() && title == currentTitle) {
-                    resume()
-                } else {
-                    startNew(title, body, publisher)
-                }
+        val doc = SpeechChunkPlanner.buildDocument(
+            title = title,
+            bodyBlocks = if (body.isNotBlank()) listOf(0 to body) else emptyList(),
+        )
+        togglePlayPause(doc, publisher)
+    }
+
+    /**
+     * Skips playback and word highlighting directly to the given character offset (e.g. when the
+     * user taps a paragraph in the Play view), starting playback immediately if idle or paused.
+     */
+    fun seekToOffset(document: SpeechDocument, charOffset: Int, publisher: String = "") {
+        if (document.isEmpty) return
+        mainHandler.post {
+            stopFallbackTimer()
+            val needsNewDocument = fullText != document.fullText || chunks.isEmpty()
+            if (needsNewDocument) {
+                currentDocument = document
+                currentTitle = document.title
+                currentPublisher = publisher.trim().ifBlank { appContext.getString(R.string.app_name) }
+                fullText = document.fullText
+                chunks = SpeechChunkPlanner.split(fullText, maxChunkLength = maxChunkLen())
+                hasRetriedSpeakFailure = false
             }
-            SpeechState.Idle, SpeechState.Error, SpeechState.Unavailable -> {
-                startNew(title, body, publisher)
+
+            val safeOffset = charOffset.coerceIn(0, (fullText.length - 1).coerceAtLeast(0))
+            val firstWord = SpeechChunkPlanner.firstWordAtOrAfter(fullText, safeOffset)
+            currentCharOffset = firstWord?.start ?: safeOffset
+            currentHighlightStart = firstWord?.start ?: -1
+            currentHighlightEnd = firstWord?.end ?: -1
+
+            // Invalidate any previous utterance callbacks before starting the new jump.
+            sessionId = ""
+            activeUtteranceId = ""
+            runCatching { tts?.stop() }
+
+            ensureMediaSession()
+            updateMediaMetadata()
+
+            if (isInitialized && tts != null) {
+                beginSpeakingFromCurrentOffset()
+            } else {
+                pendingStart = true
+                _state.value = SpeechState.Initializing
+                initTts(resetCandidates = needsNewDocument || candidateEngines.isEmpty())
             }
         }
     }
 
     fun pause() {
-        if (_state.value is SpeechState.Playing) {
-            val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
-            sessionId = ""
-            runCatching { tts?.stop() }
-            abandonAudioFocus()
-            _state.value = SpeechState.Paused(progress)
-            updateMediaSessionState(PlaybackState.STATE_PAUSED, progress)
-            updateNotification(isPlaying = false)
-        } else if (_state.value is SpeechState.Initializing) {
-            pendingStart = false
-            val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
-            _state.value = if (currentCharOffset > 0) SpeechState.Paused(progress) else SpeechState.Idle
-            updateMediaSessionState(PlaybackState.STATE_PAUSED, progress)
+        mainHandler.post {
+            stopFallbackTimer()
+            if (_state.value is SpeechState.Playing) {
+                val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
+                sessionId = ""
+                activeUtteranceId = ""
+                runCatching { tts?.stop() }
+                abandonAudioFocus()
+                _state.value = SpeechState.Paused(
+                    progress = progress,
+                    highlightStart = currentHighlightStart,
+                    highlightEnd = currentHighlightEnd,
+                )
+                updateMediaSessionState(PlaybackState.STATE_PAUSED, progress)
+                updateNotification(isPlaying = false)
+            } else if (_state.value is SpeechState.Initializing) {
+                pendingStart = false
+                mainHandler.removeCallbacks(initTimeoutRunnable)
+                val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
+                _state.value = if (currentCharOffset > 0) {
+                    SpeechState.Paused(
+                        progress = progress,
+                        highlightStart = currentHighlightStart,
+                        highlightEnd = currentHighlightEnd,
+                    )
+                } else {
+                    SpeechState.Idle
+                }
+                updateMediaSessionState(PlaybackState.STATE_PAUSED, progress)
+            }
         }
     }
 
     fun resume() {
-        if (fullText.isEmpty() || currentCharOffset >= fullText.length) {
-            if (fullText.isNotEmpty()) {
+        mainHandler.post {
+            if (fullText.isEmpty()) return@post
+            if (currentCharOffset >= fullText.length) {
                 currentCharOffset = 0
-                beginSpeakingFromCurrentOffset()
+                currentHighlightStart = -1
+                currentHighlightEnd = -1
             }
-            return
-        }
-        if (isInitialized && tts != null) {
-            beginSpeakingFromCurrentOffset()
-        } else {
-            pendingStart = true
-            _state.value = SpeechState.Initializing
-            initTts()
+            if (isInitialized && tts != null) {
+                beginSpeakingFromCurrentOffset()
+            } else {
+                pendingStart = true
+                _state.value = SpeechState.Initializing
+                initTts(resetCandidates = false)
+            }
         }
     }
 
+    /**
+     * Stops playback immediately and completely tears down the MediaSession, notification,
+     * audio focus, broadcast receiver, and word-highlighting timers while keeping the bound
+     * TTS engine warm for quick restart while the reader screen stays open.
+     */
     fun stopAndReset() {
+        mainHandler.post {
+            stopAndResetInternal()
+        }
+    }
+
+    private fun stopAndResetInternal() {
         pendingStart = false
+        hasRetriedSpeakFailure = false
         sessionId = ""
+        activeUtteranceId = ""
         currentCharOffset = 0
+        currentHighlightStart = -1
+        currentHighlightEnd = -1
+        stopFallbackTimer()
+        mainHandler.removeCallbacks(initTimeoutRunnable)
         runCatching { tts?.stop() }
         abandonAudioFocus()
         cancelNotification()
-        updateMediaSessionState(PlaybackState.STATE_STOPPED, 0f)
+        unregisterActionReceiver()
+        releaseMediaSession()
         if (_state.value !is SpeechState.Unavailable) {
             _state.value = SpeechState.Idle
         }
@@ -226,33 +523,21 @@ class ArticleSpeechController(private val context: Context) {
 
     fun release() {
         isReleased = true
-        stopAndReset()
-        unregisterActionReceiver()
-        runCatching {
-            mediaSession?.isActive = false
-            mediaSession?.release()
-        }
-        mediaSession = null
-        runCatching { tts?.shutdown() }
-        tts = null
-        isInitialized = false
+        mainHandler.removeCallbacksAndMessages(null)
+        stopAndResetInternal()
+        shutdownTts()
     }
 
-    private fun startNew(title: String, body: String, publisher: String) {
-        val combined = buildString {
-            if (title.isNotBlank()) {
-                append(title.trim())
-                append(". ")
-            }
-            append(body.trim())
-        }
-        if (combined.isBlank()) return
-
-        currentTitle = title.trim()
+    private fun startNew(document: SpeechDocument, publisher: String) {
+        currentDocument = document
+        currentTitle = document.title
         currentPublisher = publisher.trim().ifBlank { appContext.getString(R.string.app_name) }
-        fullText = combined
-        chunks = SpeechChunkPlanner.split(combined, maxChunkLength = maxChunkLen())
+        fullText = document.fullText
+        chunks = SpeechChunkPlanner.split(fullText, maxChunkLength = maxChunkLen())
         currentCharOffset = 0
+        currentHighlightStart = -1
+        currentHighlightEnd = -1
+        hasRetriedSpeakFailure = false
 
         ensureMediaSession()
         updateMediaMetadata()
@@ -262,164 +547,371 @@ class ArticleSpeechController(private val context: Context) {
         } else {
             pendingStart = true
             _state.value = SpeechState.Initializing
-            initTts()
+            initTts(resetCandidates = true)
         }
     }
 
     private fun maxChunkLen(): Int {
         val maxInput = runCatching { TextToSpeech.getMaxSpeechInputLength() }.getOrDefault(4000)
-        return maxInput.coerceAtMost(280).coerceAtLeast(120)
+        return maxInput.coerceIn(120, 4000).coerceAtMost(280)
     }
 
-    private fun initTts() {
-        if (tts != null) return
-        tts = TextToSpeech(appContext) { status ->
-            if (isReleased) return@TextToSpeech
-            if (status == TextToSpeech.SUCCESS) {
-                isInitialized = true
-                configureDefaultVoice()
-                attachListener()
-                if (pendingStart && fullText.isNotEmpty()) {
-                    pendingStart = false
-                    beginSpeakingFromCurrentOffset()
-                } else {
-                    _state.value = SpeechState.Idle
-                }
+    private fun buildCandidateEngines(): List<String?> {
+        val discovered = runCatching {
+            val intent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.packageManager.queryIntentServices(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(0L),
+                )
             } else {
-                isInitialized = false
-                pendingStart = false
-                _state.value = SpeechState.Unavailable
-                updateMediaSessionState(PlaybackState.STATE_ERROR, 0f)
+                @Suppress("DEPRECATION")
+                appContext.packageManager.queryIntentServices(intent, 0)
             }
+            resolved.mapNotNull { it.serviceInfo?.packageName }.distinct()
+        }.getOrDefault(emptyList())
+
+        val preferredOrder = listOf(
+            "com.google.android.tts",
+            "com.samsung.SMT",
+        )
+        val ordered = mutableListOf<String?>()
+        // Always try the user's configured default engine first.
+        ordered += null
+        preferredOrder.filterTo(ordered) { it in discovered }
+        discovered.filterNotTo(ordered) { it in ordered }
+        return ordered
+    }
+
+    private fun initTts(resetCandidates: Boolean) {
+        if (tts != null && isInitialized) return
+        if (resetCandidates || candidateEngines.isEmpty()) {
+            candidateEngines = buildCandidateEngines()
+            nextEngineIndex = 0
+        }
+        tryNextEngineOrFail()
+    }
+
+    private fun tryNextEngineOrFail() {
+        mainHandler.removeCallbacks(initTimeoutRunnable)
+        shutdownTts()
+
+        if (isReleased) return
+        if (nextEngineIndex >= candidateEngines.size) {
+            isInitialized = false
+            pendingStart = false
+            releaseMediaSession()
+            unregisterActionReceiver()
+            _state.value = SpeechState.Unavailable
+            return
+        }
+
+        val enginePackage = candidateEngines[nextEngineIndex++]
+        val generation = ++initGeneration
+        val listener = TextToSpeech.OnInitListener { status ->
+            mainHandler.post {
+                if (isReleased || generation != initGeneration) return@post
+                mainHandler.removeCallbacks(initTimeoutRunnable)
+                if (status == TextToSpeech.SUCCESS) {
+                    val configured = configureTtsEngine()
+                    if (!configured) {
+                        tryNextEngineOrFail()
+                        return@post
+                    }
+                    isInitialized = true
+                    attachListener()
+                    if (pendingStart && fullText.isNotEmpty()) {
+                        pendingStart = false
+                        beginSpeakingFromCurrentOffset()
+                    } else if (_state.value is SpeechState.Initializing) {
+                        _state.value = SpeechState.Idle
+                    }
+                } else {
+                    tryNextEngineOrFail()
+                }
+            }
+        }
+
+        mainHandler.postDelayed(initTimeoutRunnable, INIT_TIMEOUT_MS)
+        val created = runCatching {
+            if (enginePackage == null) {
+                TextToSpeech(appContext, listener)
+            } else {
+                TextToSpeech(appContext, listener, enginePackage)
+            }
+        }.getOrNull()
+
+        if (created == null) {
+            mainHandler.removeCallbacks(initTimeoutRunnable)
+            tryNextEngineOrFail()
+        } else {
+            tts = created
         }
     }
 
-    private fun configureDefaultVoice() {
-        val engine = tts ?: return
-        val locale = Locale.getDefault()
-        val langResult = engine.setLanguage(locale)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            engine.setLanguage(Locale.US)
+    private fun shutdownTts() {
+        isInitialized = false
+        val previous = tts
+        tts = null
+        if (previous != null) {
+            runCatching { previous.stop() }
+            runCatching { previous.shutdown() }
         }
-        val defaultVoice: Voice? = runCatching { engine.defaultVoice }.getOrNull()
-        if (defaultVoice != null) {
-            runCatching { engine.voice = defaultVoice }
-        } else {
-            val bestVoice = runCatching {
-                engine.voices
-                    ?.filter { it.locale.language == locale.language }
-                    ?.maxByOrNull { it.quality }
-            }.getOrNull()
-            if (bestVoice != null) {
-                runCatching { engine.voice = bestVoice }
+    }
+
+    private fun configureTtsEngine(): Boolean {
+        val engine = tts ?: return false
+        runCatching {
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+        }
+        runCatching { engine.setSpeechRate(DEFAULT_SPEECH_RATE) }
+
+        val locale = Locale.getDefault()
+        val candidateLocales = listOf(
+            locale,
+            Locale(locale.language),
+            Locale.US,
+            Locale.ENGLISH,
+        ).distinct()
+
+        var languageAccepted = false
+        for (candidate in candidateLocales) {
+            val result = runCatching { engine.setLanguage(candidate) }
+                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            if (result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED) {
+                languageAccepted = true
+                break
             }
         }
+
+        val defaultVoice: Voice? = runCatching { engine.defaultVoice }.getOrNull()
+        if (defaultVoice != null && !defaultVoice.isNetworkConnectionRequired) {
+            runCatching { engine.voice = defaultVoice }
+            if (!languageAccepted) languageAccepted = true
+        } else {
+            val localBestVoice = runCatching {
+                val voices = engine.voices.orEmpty()
+                voices
+                    .filter { !it.isNetworkConnectionRequired && it.locale.language == locale.language }
+                    .maxByOrNull { it.quality }
+                    ?: voices.firstOrNull { !it.isNetworkConnectionRequired }
+            }.getOrNull()
+            if (localBestVoice != null) {
+                runCatching { engine.voice = localBestVoice }
+                if (!languageAccepted) languageAccepted = true
+            }
+        }
+        // Even if setLanguage reported missing data, some OEM engines still synthesize via default voice.
+        return languageAccepted || defaultVoice != null
     }
 
     private fun attachListener() {
         val engine = tts ?: return
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                val parsed = parseUtteranceOffset(utteranceId) ?: return
-                lastUtteranceStartOffset = parsed
-                currentCharOffset = maxOf(currentCharOffset, parsed)
-                val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
-                _state.value = SpeechState.Playing(progress)
-                updateMediaSessionState(PlaybackState.STATE_PLAYING, progress)
+                mainHandler.post {
+                    val info = parseUtteranceInfo(utteranceId) ?: return@post
+                    activeUtteranceId = utteranceId.orEmpty()
+                    activeUtteranceStartOffset = info.startOffset
+                    activeUtteranceText = info.text
+                    activeUtteranceReceivedRange = false
+                    activeWordRanges = SpeechChunkPlanner.wordRanges(info.text, info.startOffset)
+                    activeWordIndex = 0
+
+                    val firstWord = activeWordRanges.firstOrNull()
+                    if (firstWord != null) {
+                        currentCharOffset = maxOf(currentCharOffset, firstWord.start)
+                        currentHighlightStart = firstWord.start
+                        currentHighlightEnd = firstWord.end
+                    } else {
+                        currentCharOffset = maxOf(currentCharOffset, info.startOffset)
+                    }
+                    val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
+                    _state.value = SpeechState.Playing(
+                        progress = progress,
+                        highlightStart = currentHighlightStart,
+                        highlightEnd = currentHighlightEnd,
+                        isFallbackTiming = !engineReportsWordRanges,
+                    )
+                    updateMediaSessionState(PlaybackState.STATE_PLAYING, progress)
+                    scheduleFallbackWordTimer()
+                }
             }
 
             override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-                val base = parseUtteranceOffset(utteranceId) ?: lastUtteranceStartOffset
-                val absoluteOffset = (base + start).coerceIn(0, fullText.length)
-                currentCharOffset = maxOf(currentCharOffset, absoluteOffset)
-                val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
-                if (_state.value is SpeechState.Playing) {
-                    _state.value = SpeechState.Playing(progress)
-                    updateMediaSessionState(PlaybackState.STATE_PLAYING, progress)
+                mainHandler.post {
+                    if (!matchesCurrentSession(utteranceId)) return@post
+                    val base = parseUtteranceOffset(utteranceId) ?: activeUtteranceStartOffset
+                    val expanded = SpeechChunkPlanner.expandToWordBounds(
+                        fullText = fullText,
+                        start = base + start,
+                        end = base + end,
+                    )
+                    engineReportsWordRanges = true
+                    activeUtteranceReceivedRange = true
+                    stopFallbackTimer()
+
+                    currentCharOffset = maxOf(currentCharOffset, expanded.start)
+                    currentHighlightStart = expanded.start
+                    currentHighlightEnd = expanded.end
+                    val progress = SpeechChunkPlanner.progressForOffset(expanded.start, fullText.length)
+                    if (_state.value is SpeechState.Playing) {
+                        _state.value = SpeechState.Playing(
+                            progress = progress,
+                            highlightStart = expanded.start,
+                            highlightEnd = expanded.end,
+                            isFallbackTiming = false,
+                        )
+                        updateMediaSessionState(PlaybackState.STATE_PLAYING, progress)
+                    }
                 }
             }
 
             override fun onDone(utteranceId: String?) {
-                if (!matchesCurrentSession(utteranceId)) return
-                completedUtterancesInRun++
-                if (completedUtterancesInRun >= totalUtterancesInRun) {
-                    currentCharOffset = 0
-                    sessionId = ""
-                    abandonAudioFocus()
-                    cancelNotification()
-                    _state.value = SpeechState.Idle
-                    updateMediaSessionState(PlaybackState.STATE_STOPPED, 0f)
+                mainHandler.post {
+                    if (!matchesCurrentSession(utteranceId)) return@post
+                    if (activeUtteranceId == utteranceId) {
+                        stopFallbackTimer()
+                    }
+                    completedUtterancesInRun++
+                    if (completedUtterancesInRun >= totalUtterancesInRun) {
+                        stopAndResetInternal()
+                    }
                 }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                if (!matchesCurrentSession(utteranceId)) return
-                sessionId = ""
-                abandonAudioFocus()
-                _state.value = SpeechState.Error
-                updateMediaSessionState(PlaybackState.STATE_ERROR, 0f)
+                mainHandler.post {
+                    if (!matchesCurrentSession(utteranceId)) return@post
+                    handleSpeakError()
+                }
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                if (!matchesCurrentSession(utteranceId)) return
-                sessionId = ""
-                abandonAudioFocus()
-                _state.value = SpeechState.Error
-                updateMediaSessionState(PlaybackState.STATE_ERROR, 0f)
+                mainHandler.post {
+                    if (!matchesCurrentSession(utteranceId)) return@post
+                    handleSpeakError()
+                }
             }
         })
     }
 
+    private fun handleSpeakError() {
+        stopFallbackTimer()
+        sessionId = ""
+        activeUtteranceId = ""
+        if (!hasRetriedSpeakFailure && nextEngineIndex < candidateEngines.size && fullText.isNotEmpty()) {
+            hasRetriedSpeakFailure = true
+            pendingStart = true
+            _state.value = SpeechState.Initializing
+            tryNextEngineOrFail()
+            return
+        }
+        abandonAudioFocus()
+        cancelNotification()
+        unregisterActionReceiver()
+        releaseMediaSession()
+        _state.value = SpeechState.Error
+    }
+
+    private fun scheduleFallbackWordTimer() {
+        stopFallbackTimer()
+        if (activeWordRanges.size <= 1) return
+        // Give real onRangeStart callbacks a brief head start; if the OEM engine never sends them,
+        // advance smoothly word-by-word using length-weighted durations.
+        activeWordIndex = 1
+        val initialDelay = if (engineReportsWordRanges) 450L else 260L
+        mainHandler.postDelayed(fallbackWordRunnable, initialDelay)
+    }
+
+    private fun stopFallbackTimer() {
+        mainHandler.removeCallbacks(fallbackWordRunnable)
+    }
+
+    private val utteranceTextById = mutableMapOf<String, Pair<Int, String>>()
+
+    private data class UtteranceInfo(val startOffset: Int, val text: String)
+
     private fun beginSpeakingFromCurrentOffset() {
         val engine = tts ?: return
         if (chunks.isEmpty()) {
-            _state.value = SpeechState.Idle
+            stopAndResetInternal()
             return
         }
 
-        // Find the chunk containing or immediately following currentCharOffset.
         val startIndex = chunks.indexOfFirst { chunk ->
             chunk.startOffset + chunk.text.length > currentCharOffset
         }.let { if (it < 0) 0 else it }
 
         val remainingChunks = chunks.subList(startIndex, chunks.size)
         if (remainingChunks.isEmpty()) {
-            currentCharOffset = 0
-            _state.value = SpeechState.Idle
+            stopAndResetInternal()
             return
         }
 
         requestAudioFocus()
         ensureMediaSession()
+        updateMediaMetadata()
 
         sessionId = UUID.randomUUID().toString()
+        utteranceTextById.clear()
         totalUtterancesInRun = remainingChunks.size
         completedUtterancesInRun = 0
         val initialProgress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
-        _state.value = SpeechState.Playing(initialProgress)
+        _state.value = SpeechState.Playing(
+            progress = initialProgress,
+            highlightStart = currentHighlightStart,
+            highlightEnd = currentHighlightEnd,
+        )
         updateMediaSessionState(PlaybackState.STATE_PLAYING, initialProgress)
         updateNotification(isPlaying = true)
 
         remainingChunks.forEachIndexed { index, chunk ->
             val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            // For the resumed first chunk, slice from the exact saved word/character offset.
-            val utteranceStart = if (index == 0 && currentCharOffset > chunk.startOffset) {
+            val rawStart = if (index == 0 && currentCharOffset > chunk.startOffset) {
                 currentCharOffset
             } else {
                 chunk.startOffset
             }
-            val textToSpeak = if (index == 0 && currentCharOffset > chunk.startOffset) {
-                val sliceStart = (currentCharOffset - chunk.startOffset).coerceIn(0, chunk.text.length)
-                chunk.text.substring(sliceStart).trim().ifEmpty { chunk.text }
+            val sliceStart = (rawStart - chunk.startOffset).coerceIn(0, chunk.text.length)
+            val textToSpeak = if (sliceStart > 0) {
+                val trimmedStart = chunk.text.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) 0 else it }
+                val actualStart = sliceStart.coerceAtLeast(trimmedStart)
+                val sub = chunk.text.substring(actualStart)
+                val leadingTrim = sub.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) 0 else it }
+                if (sub.isBlank()) {
+                    chunk.text
+                } else {
+                    sub.trim()
+                }.also {
+                    // Keep exact offset aligned to the first spoken character.
+                    if (sub.isNotBlank()) {
+                        val utteranceId = "$sessionId|${chunk.startOffset + actualStart + leadingTrim}"
+                        utteranceTextById[utteranceId] = (chunk.startOffset + actualStart + leadingTrim) to it
+                        val result = runCatching { engine.speak(it, mode, null, utteranceId) }
+                            .getOrDefault(TextToSpeech.ERROR)
+                        if (result != TextToSpeech.SUCCESS) {
+                            handleSpeakError()
+                            return
+                        }
+                        return@forEachIndexed
+                    }
+                }
             } else {
                 chunk.text
             }
-            val utteranceId = "${sessionId}|$utteranceStart"
-            val result = engine.speak(textToSpeak, mode, null, utteranceId)
+            val utteranceId = "$sessionId|${chunk.startOffset}"
+            utteranceTextById[utteranceId] = chunk.startOffset to textToSpeak
+            val result = runCatching { engine.speak(textToSpeak, mode, null, utteranceId) }
+                .getOrDefault(TextToSpeech.ERROR)
             if (result != TextToSpeech.SUCCESS) {
-                _state.value = SpeechState.Error
-                updateMediaSessionState(PlaybackState.STATE_ERROR, initialProgress)
+                handleSpeakError()
                 return
             }
         }
@@ -434,37 +926,59 @@ class ArticleSpeechController(private val context: Context) {
         return utteranceId?.substringAfter('|')?.toIntOrNull()
     }
 
+    private fun parseUtteranceInfo(utteranceId: String?): UtteranceInfo? {
+        if (!matchesCurrentSession(utteranceId) || utteranceId == null) return null
+        val pair = utteranceTextById[utteranceId] ?: return null
+        return UtteranceInfo(startOffset = pair.first, text = pair.second)
+    }
+
     private fun ensureMediaSession() {
         if (mediaSession != null) return
         ensureNotificationChannel()
         registerActionReceiver()
 
-        mediaSession = MediaSession(appContext, "DayfeedArticleSpeech").apply {
-            setCallback(object : MediaSession.Callback() {
-                override fun onPlay() {
-                    resume()
-                }
+        mediaSession = runCatching {
+            MediaSession(appContext, "DayfeedArticleSpeech").apply {
+                setCallback(object : MediaSession.Callback() {
+                    override fun onPlay() {
+                        resume()
+                    }
 
-                override fun onPause() {
-                    pause()
-                }
+                    override fun onPause() {
+                        pause()
+                    }
 
-                override fun onStop() {
-                    stopAndReset()
+                    override fun onStop() {
+                        stopAndReset()
+                    }
+                })
+                val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 }
-            })
-            val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            setSessionActivity(
-                PendingIntent.getActivity(
-                    appContext,
-                    0,
-                    openAppIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                setSessionActivity(
+                    PendingIntent.getActivity(
+                        appContext,
+                        0,
+                        openAppIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
                 )
+                isActive = true
+            }
+        }.getOrNull()
+    }
+
+    private fun releaseMediaSession() {
+        val session = mediaSession ?: return
+        mediaSession = null
+        runCatching {
+            session.setPlaybackState(
+                PlaybackState.Builder()
+                    .setState(PlaybackState.STATE_STOPPED, 0L, 0f)
+                    .build()
             )
-            isActive = true
+            session.isActive = false
+            session.release()
         }
     }
 
@@ -476,7 +990,7 @@ class ArticleSpeechController(private val context: Context) {
             .putString(MediaMetadata.METADATA_KEY_ARTIST, currentPublisher)
             .putLong(MediaMetadata.METADATA_KEY_DURATION, estimatedDurationMs)
             .build()
-        session.setMetadata(metadata)
+        runCatching { session.setMetadata(metadata) }
     }
 
     private fun updateMediaSessionState(playbackState: Int, progress: Float) {
@@ -492,7 +1006,7 @@ class ArticleSpeechController(private val context: Context) {
             .setActions(actions)
             .setState(playbackState, positionMs, if (playbackState == PlaybackState.STATE_PLAYING) 1f else 0f)
             .build()
-        session.setPlaybackState(state)
+        runCatching { session.setPlaybackState(state) }
     }
 
     @SuppressLint("MissingPermission")
@@ -575,6 +1089,7 @@ class ArticleSpeechController(private val context: Context) {
         val filter = IntentFilter().apply {
             addAction(ACTION_PLAY_PAUSE)
             addAction(ACTION_STOP)
+            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         }
         ContextCompat.registerReceiver(
             appContext,
@@ -612,13 +1127,14 @@ class ArticleSpeechController(private val context: Context) {
     }
 
     private fun estimateDurationMillis(charCount: Int): Long {
-        // Average ~15 spoken characters per second (~150 wpm).
-        return ((charCount / 15.0) * 1000.0).toLong().coerceAtLeast(1_000L)
+        return ((charCount / 14.8) * 1000.0).toLong().coerceAtLeast(1_000L)
     }
 
     companion object {
         private const val MEDIA_CHANNEL_ID = "dayfeed_media_playback"
         private const val NOTIFICATION_ID = 4102
+        private const val INIT_TIMEOUT_MS = 8_000L
+        private const val DEFAULT_SPEECH_RATE = 1.0f
         private const val ACTION_PLAY_PAUSE = "com.example.action.DAYFEED_MEDIA_PLAY_PAUSE"
         private const val ACTION_STOP = "com.example.action.DAYFEED_MEDIA_STOP"
     }

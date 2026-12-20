@@ -90,6 +90,13 @@
     <string name="media_channel_name">Article playback</string>
     <string name="media_channel_description">Controls for articles read aloud</string>
     <string name="reader_summarize">Summarize</string>
+    <string name="reader_mode_full_text">Full text</string>
+    <string name="reader_mode_summary">Summary</string>
+    <string name="reader_mode_play">Play</string>
+    <string name="cd_reader_mode_full_text">Full text mode</string>
+    <string name="cd_reader_mode_summary">Summary mode</string>
+    <string name="cd_reader_mode_play">Audio mode, play article</string>
+    <string name="cd_reader_mode_pause">Audio mode, pause article</string>
     <string name="reader_summary_title">Summary</string>
     <string name="reader_summary_loading">Summarizing on device…</string>
     <string name="reader_summary_downloading">Downloading Gemini Nano (%1$d%%)…</string>
