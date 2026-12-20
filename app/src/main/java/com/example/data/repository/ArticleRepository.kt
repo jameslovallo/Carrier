@@ -206,8 +206,8 @@ class ArticleRepository(
                 val actionToken = freshRssClient.fetchActionToken(baseUrl, activeToken)
                 freshRssClient.unsubscribe(baseUrl, activeToken, actionToken, streamId)
             }
-            // Refresh local feed cache so removed subscription's articles are reconciled with FreshRSS.
-            syncArticles()
+            // Refresh local feed cache so removed subscription's articles are immediately dropped from Room.
+            syncArticles(pruneMissingUnread = true)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -219,7 +219,7 @@ class ArticleRepository(
     /**
      * Flushes pending local read/save changes to FreshRSS, then pulls latest unread and starred items.
      */
-    suspend fun syncArticles(): SyncResult = syncMutex.withLock {
+    suspend fun syncArticles(pruneMissingUnread: Boolean = false): SyncResult = syncMutex.withLock {
         val creds = credentialStore.getCredentials()
         if (!creds.isConfigured) return SyncResult.NotConfigured
 
@@ -274,7 +274,18 @@ class ArticleRepository(
             }
 
             val keepIds = _sessionKeepIds.value
-            if (merged.isNotEmpty() || keepIds.isNotEmpty()) {
+            if (pruneMissingUnread) {
+                val activeIds = merged.map { it.id }.distinct()
+                if (activeIds.isNotEmpty()) {
+                    articleDao.upsertArticles(merged)
+                    articleDao.pruneRemovedArticles(activeIds)
+                    val activeSet = activeIds.toSet()
+                    _sessionKeepIds.update { it.intersect(activeSet) }
+                } else {
+                    articleDao.pruneAllUnpinnedArticles()
+                    _sessionKeepIds.value = emptySet()
+                }
+            } else if (merged.isNotEmpty() || keepIds.isNotEmpty()) {
                 if (merged.isNotEmpty()) {
                     articleDao.upsertArticles(merged)
                 }

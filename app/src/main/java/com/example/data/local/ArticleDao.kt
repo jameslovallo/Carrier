@@ -122,6 +122,27 @@ interface ArticleDao {
     )
     suspend fun pruneAllUnpinnedReadArticles()
 
+    @Query(
+        """
+        DELETE FROM articles
+        WHERE isSaved = 0
+          AND pendingReadSync = 0
+          AND pendingSaveSync = 0
+          AND id NOT IN (:activeIds)
+        """
+    )
+    suspend fun pruneRemovedArticles(activeIds: List<String>)
+
+    @Query(
+        """
+        DELETE FROM articles
+        WHERE isSaved = 0
+          AND pendingReadSync = 0
+          AND pendingSaveSync = 0
+        """
+    )
+    suspend fun pruneAllUnpinnedArticles()
+
     @Query("DELETE FROM articles")
     suspend fun deleteAll()
 }
