@@ -281,6 +281,11 @@ private fun FeedSearchResultRow(
             size = 36.dp,
             cornerRadius = 10.dp,
             fallbackLetter = result.title.firstOrNull()?.uppercase(),
+            localIconRes = bundledIconResForFeed(
+                result.feedUrl,
+                result.siteUrl,
+                result.iconUrl,
+            ),
         )
 
         Spacer(modifier = Modifier.width(14.dp))

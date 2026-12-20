@@ -1,5 +1,7 @@
 package com.example.ui.settings
 
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +65,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -81,6 +84,7 @@ import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.remote.RemoteSubscription
+import com.example.data.remote.isGoogleNewsUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
@@ -564,6 +568,11 @@ private fun SubscriptionRow(
             size = 32.dp,
             cornerRadius = 8.dp,
             fallbackLetter = subscription.title.firstOrNull()?.uppercase(),
+            localIconRes = bundledIconResForFeed(
+                subscription.url,
+                subscription.htmlUrl,
+                subscription.iconUrl,
+            ),
         )
 
         Spacer(modifier = Modifier.width(14.dp))
@@ -628,6 +637,15 @@ private fun SubscriptionRow(
     }
 }
 
+@DrawableRes
+internal fun bundledIconResForFeed(vararg urls: String?): Int? {
+    return if (urls.any { isGoogleNewsUrl(it) }) {
+        R.drawable.img_google_news_1797800708767
+    } else {
+        null
+    }
+}
+
 @Composable
 internal fun RemoteSiteIcon(
     iconUrl: String?,
@@ -635,6 +653,7 @@ internal fun RemoteSiteIcon(
     size: Dp,
     cornerRadius: Dp,
     fallbackLetter: String?,
+    @DrawableRes localIconRes: Int? = null,
 ) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(cornerRadius)
@@ -646,7 +665,14 @@ internal fun RemoteSiteIcon(
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
-        if (!iconUrl.isNullOrBlank()) {
+        if (localIconRes != null) {
+            Image(
+                painter = painterResource(id = localIconRes),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (!iconUrl.isNullOrBlank()) {
             SubcomposeAsyncImage(
                 model = remember(iconUrl, context) {
                     ImageRequest.Builder(context)
@@ -661,7 +687,12 @@ internal fun RemoteSiteIcon(
                 if (painter.state is AsyncImagePainter.State.Success) {
                     SubcomposeAsyncImageContent()
                 } else {
-                    SiteIconFallback(fallbackLetter = fallbackLetter, iconSize = size * 0.55f)
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        SiteIconFallback(fallbackLetter = fallbackLetter, iconSize = size * 0.55f)
+                    }
                 }
             }
         } else {

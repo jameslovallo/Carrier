@@ -53,6 +53,7 @@ data class ParsedArticle(
  */
 class ArticleContentParser(
     private val okHttpClient: OkHttpClient = defaultParserClient(),
+    private val googleNewsUrlResolver: GoogleNewsUrlResolver = GoogleNewsUrlResolver(okHttpClient),
 ) {
     private val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
@@ -98,12 +99,19 @@ class ArticleContentParser(
             null
         }
 
-        val remoteParsed = if (FreshRssClient.isSafeWebUrl(articleUrl)) {
+        val isGoogleNewsLink = GoogleNewsUrlResolver.isGoogleNewsArticleUrl(articleUrl)
+        val fetchTargetUrl = if (isGoogleNewsLink) {
+            googleNewsUrlResolver.resolve(articleUrl)
+        } else {
+            articleUrl
+        }
+
+        val remoteParsed = if (!fetchTargetUrl.isNullOrBlank() && FreshRssClient.isSafeWebUrl(fetchTargetUrl)) {
             runCatching {
-                val html = fetchPageHtml(articleUrl)
+                val html = fetchPageHtml(fetchTargetUrl)
                 extractFromHtml(
                     html = html,
-                    baseUrl = articleUrl,
+                    baseUrl = fetchTargetUrl,
                     articleTitle = articleTitle,
                     existingHeroImageUrl = existingHeroImageUrl,
                 )
@@ -130,9 +138,14 @@ class ArticleContentParser(
      */
     suspend fun fetchHeroImageUrl(articleUrl: String): String? = withContext(Dispatchers.IO) {
         if (!FreshRssClient.isSafeWebUrl(articleUrl)) return@withContext null
+        val targetUrl = if (GoogleNewsUrlResolver.isGoogleNewsArticleUrl(articleUrl)) {
+            googleNewsUrlResolver.resolve(articleUrl) ?: return@withContext null
+        } else {
+            articleUrl
+        }
         runCatching {
             val request = Request.Builder()
-                .url(articleUrl)
+                .url(targetUrl)
                 .get()
                 .header("User-Agent", BROWSER_USER_AGENT)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -559,7 +572,7 @@ class ArticleContentParser(
     }
 
     companion object {
-        const val PARSER_VERSION = 3
+        const val PARSER_VERSION = 4
 
         private const val MAX_HTML_BYTES = 5 * 1024 * 1024 // 5 MB cap
         private const val MAX_HEAD_BYTES = 256L * 1024L // 256 KB head scan target

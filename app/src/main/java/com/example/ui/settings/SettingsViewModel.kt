@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.remote.RemoteFeedSearchResult
 import com.example.data.remote.RemoteSubscription
+import com.example.data.remote.isGoogleNewsUrl
 import com.example.data.repository.ArticleRepository
 import com.example.data.repository.SyncResult
 import kotlinx.coroutines.Job
@@ -224,6 +225,7 @@ class SettingsViewModel(
         iconEnrichJob?.cancel()
         iconEnrichJob = viewModelScope.launch {
             for (sub in subs) {
+                if (isGoogleNewsUrl(sub.url) || isGoogleNewsUrl(sub.htmlUrl)) continue
                 val targetUrl = sub.htmlUrl.ifBlank { sub.url }
                 if (targetUrl.isBlank()) continue
                 launch {

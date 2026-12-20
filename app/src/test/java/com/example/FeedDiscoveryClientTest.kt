@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.remote.FeedDiscoveryClient
+import com.example.data.remote.isGoogleNewsUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -101,5 +102,15 @@ class FeedDiscoveryClientTest {
         )
 
         assertEquals(null, client.rewriteGoogleNewsTopicUrl("https://example.com/topics/123"))
+    }
+
+    @Test
+    fun `isGoogleNewsUrl matches only news google com host`() {
+        assertTrue(isGoogleNewsUrl("https://news.google.com/rss/search?q=space"))
+        assertTrue(isGoogleNewsUrl("https://NEWS.GOOGLE.COM/favicon.ico"))
+        assertFalse(isGoogleNewsUrl("https://www.google.com/"))
+        assertFalse(isGoogleNewsUrl("https://example.com/news.google.com"))
+        assertFalse(isGoogleNewsUrl(null))
+        assertFalse(isGoogleNewsUrl(""))
     }
 }

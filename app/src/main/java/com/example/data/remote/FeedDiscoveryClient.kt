@@ -126,8 +126,8 @@ class FeedDiscoveryClient(
         url: String,
         locale: Locale = Locale.getDefault(),
     ): String? {
+        if (!isGoogleNewsUrl(url)) return null
         val parsed = url.toHttpUrlOrNull() ?: return null
-        if (!parsed.host.equals("news.google.com", ignoreCase = true)) return null
 
         val path = parsed.encodedPath
         val (hl, gl, ceid) = googleNewsLocaleParams(locale)
@@ -449,4 +449,9 @@ class FeedDiscoveryClient(
             .followSslRedirects(true)
             .build()
     }
+}
+
+internal fun isGoogleNewsUrl(url: String?): Boolean {
+    val host = url?.trim()?.toHttpUrlOrNull()?.host ?: return false
+    return host.equals("news.google.com", ignoreCase = true)
 }
