@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -211,35 +214,48 @@ fun FeedScreen(
                     }
 
                     else -> {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("article_list"),
-                            contentPadding = PaddingValues(
-                                top = (headerHeightDp - 16.dp).coerceAtLeast(0.dp),
-                                bottom = navBarBottom + 32.dp,
-                                start = 8.dp,
-                                end = 8.dp,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            items(
-                                items = uiState.articles,
-                                key = { it.id },
-                            ) { article ->
-                                val isSessionRead = !article.isSaved &&
-                                    article.id in uiState.sessionMarkedReadIds
-                                SwipeableArticleRow(
-                                    article = article,
-                                    isDimmed = isSessionRead,
-                                    onOpen = { onOpenArticle(article.id) },
-                                    onToggleSave = { viewModel.toggleSaved(article.id) },
-                                    modifier = Modifier
-                                        .widthIn(max = 640.dp)
-                                        .fillMaxWidth(),
-                                )
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val trailingSpacerHeight = maxHeight
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("article_list"),
+                                contentPadding = PaddingValues(
+                                    top = (headerHeightDp - 16.dp).coerceAtLeast(0.dp),
+                                    bottom = navBarBottom + 32.dp,
+                                    start = 8.dp,
+                                    end = 8.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                items(
+                                    items = uiState.articles,
+                                    key = { it.id },
+                                ) { article ->
+                                    val isSessionRead = !article.isSaved &&
+                                        article.id in uiState.sessionMarkedReadIds
+                                    SwipeableArticleRow(
+                                        article = article,
+                                        isDimmed = isSessionRead,
+                                        onOpen = { onOpenArticle(article.id) },
+                                        onToggleSave = { viewModel.toggleSaved(article.id) },
+                                        modifier = Modifier
+                                            .widthIn(max = 640.dp)
+                                            .fillMaxWidth(),
+                                    )
+                                }
+
+                                // One full viewport of trailing space so even the last article can scroll past the top to be marked read.
+                                item(key = "feed_end_spacer") {
+                                    Spacer(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(trailingSpacerHeight)
+                                            .testTag("feed_end_spacer"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -302,16 +318,41 @@ fun FeedScreen(
                         )
                     }
 
+                    val savedCount = uiState.savedCount
+                    val savedContentDescription = if (savedCount > 0) {
+                        stringResource(R.string.cd_saved_articles_count, savedCount)
+                    } else {
+                        stringResource(R.string.cd_saved_articles)
+                    }
                     IconButton(
                         onClick = onOpenSaved,
-                        modifier = Modifier.testTag("saved_folder_button"),
+                        modifier = Modifier
+                            .testTag("saved_folder_button")
+                            .semantics { contentDescription = savedContentDescription },
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Folder,
-                            contentDescription = stringResource(R.string.cd_saved_articles),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp),
-                        )
+                        BadgedBox(
+                            badge = {
+                                if (savedCount > 0) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.testTag("saved_folder_badge"),
+                                    ) {
+                                        Text(
+                                            text = if (savedCount > 99) "99+" else savedCount.toString(),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                     }
 
                     val totalArticles = uiState.articles.size

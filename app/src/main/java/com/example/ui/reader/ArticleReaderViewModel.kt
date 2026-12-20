@@ -179,7 +179,7 @@ class ArticleReaderViewModel(
     }
 
     companion object {
-        private const val EXTRACTIVE_FALLBACK_TIMEOUT_MS = 2_000L
+        private const val EXTRACTIVE_FALLBACK_TIMEOUT_MS = 12_000L
     }
 
     class Factory(

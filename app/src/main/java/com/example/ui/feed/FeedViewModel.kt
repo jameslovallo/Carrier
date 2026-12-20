@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 
 data class FeedUiState(
     val articles: List<ArticleEntity> = emptyList(),
+    val savedCount: Int = 0,
     val isConfigured: Boolean = false,
     val isRefreshing: Boolean = false,
     val syncError: String? = null,
@@ -36,7 +37,7 @@ class FeedViewModel(
         repository.observeFeed(keepSet.toList())
     }
 
-    val uiState: StateFlow<FeedUiState> = combine(
+    private val baseStateFlow = combine(
         articlesFlow,
         repository.isConfiguredFlow,
         isRefreshing,
@@ -51,6 +52,13 @@ class FeedViewModel(
             sessionMarkedReadIds = readIds,
             hasLoadedInitialState = true,
         )
+    }
+
+    val uiState: StateFlow<FeedUiState> = combine(
+        baseStateFlow,
+        repository.observeSavedCount(),
+    ) { state, savedCount ->
+        state.copy(savedCount = savedCount)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),

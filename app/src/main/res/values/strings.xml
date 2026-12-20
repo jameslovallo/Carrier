@@ -15,6 +15,7 @@
     <string name="cd_article_image">Article image</string>
     <string name="cd_saved_badge">Saved for later</string>
     <string name="cd_saved_articles">Saved articles</string>
+    <string name="cd_saved_articles_count">Saved articles, %1$d saved</string>
     <string name="cd_swipe_save">Save for later</string>
     <string name="cd_swipe_unpin">Remove from saved</string>
     <string name="cd_read_aloud">Read aloud</string>

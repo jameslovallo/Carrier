@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 data class SettingsUiState(
     val isInitialized: Boolean = false,
@@ -49,6 +51,8 @@ class SettingsViewModel(
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     private var feedSearchJob: Job? = null
+    private var iconEnrichJob: Job? = null
+    private val iconSemaphore = Semaphore(4)
 
     init {
         viewModelScope.launch {
@@ -203,12 +207,46 @@ class SettingsViewModel(
                         subscriptionsError = null,
                     )
                 }
+                enrichSubscriptionIcons(subs)
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
                         isLoadingSubscriptions = false,
                         subscriptionsError = err.message ?: "Unable to load subscriptions.",
                     )
+                }
+            }
+        }
+    }
+
+    private fun enrichSubscriptionIcons(subs: List<RemoteSubscription>) {
+        if (subs.isEmpty()) return
+        iconEnrichJob?.cancel()
+        iconEnrichJob = viewModelScope.launch {
+            for (sub in subs) {
+                val targetUrl = sub.htmlUrl.ifBlank { sub.url }
+                if (targetUrl.isBlank()) continue
+                launch {
+                    val highResIcon = iconSemaphore.withPermit {
+                        repository.discoverWebsiteIconUrl(targetUrl)
+                    }
+                    if (!highResIcon.isNullOrBlank() && highResIcon != sub.iconUrl) {
+                        _uiState.update { state ->
+                            if (!state.isAuthenticated) {
+                                state
+                            } else {
+                                state.copy(
+                                    subscriptions = state.subscriptions.map { current ->
+                                        if (current.id == sub.id) {
+                                            current.copy(iconUrl = highResIcon)
+                                        } else {
+                                            current
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -340,6 +378,8 @@ class SettingsViewModel(
     }
 
     fun logout() {
+        iconEnrichJob?.cancel()
+        feedSearchJob?.cancel()
         viewModelScope.launch {
             repository.logout()
             _uiState.value = SettingsUiState(isInitialized = true, isAuthenticated = false)

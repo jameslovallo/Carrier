@@ -13,6 +13,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
@@ -371,16 +372,38 @@ class FreshRssClient(
         }
     }
 
+    private val websiteIconCache = ConcurrentHashMap<String, String>()
+
     /**
      * Attempts to resolve the FreshRSS server's web app manifest icon or HTML favicon.
      * Falls back to `/favicon.ico` on the server origin if discoverable.
      */
-    suspend fun discoverServerIconUrl(baseUrl: String): String? = withContext(Dispatchers.IO) {
+    suspend fun discoverServerIconUrl(baseUrl: String): String? {
         val serverRoot = baseUrl.removeSuffix("/api/greader.php").trimEnd('/')
-        val rootHttpUrl = serverRoot.toHttpUrlOrNull() ?: return@withContext null
-        if (rootHttpUrl.scheme != "https" && rootHttpUrl.scheme != "http") return@withContext null
+        return discoverWebsiteIconUrl("$serverRoot/")
+    }
 
-        val originFavicon = rootHttpUrl.newBuilder()
+    /**
+     * Resolves a high-resolution raster icon for any website by inspecting its web app manifest
+     * (`<link rel="manifest">`), then `apple-touch-icon` / sized `<link rel="icon">` tags,
+     * falling back to `/favicon.ico`. Caches results by origin and sends no FreshRSS credentials.
+     */
+    suspend fun discoverWebsiteIconUrl(siteUrl: String): String? = withContext(Dispatchers.IO) {
+        val targetHttpUrl = siteUrl.trim().toHttpUrlOrNull() ?: return@withContext null
+        if (targetHttpUrl.scheme != "https" && targetHttpUrl.scheme != "http") return@withContext null
+
+        val originKey = buildString {
+            append(targetHttpUrl.scheme)
+            append("://")
+            append(targetHttpUrl.host.lowercase())
+            if (targetHttpUrl.port != okhttp3.HttpUrl.defaultPort(targetHttpUrl.scheme)) {
+                append(':')
+                append(targetHttpUrl.port)
+            }
+        }
+        websiteIconCache[originKey]?.let { return@withContext it }
+
+        val originFavicon = targetHttpUrl.newBuilder()
             .encodedPath("/favicon.ico")
             .query(null)
             .fragment(null)
@@ -389,16 +412,17 @@ class FreshRssClient(
 
         val htmlResult = runCatching {
             val request = Request.Builder()
-                .url("$serverRoot/")
+                .url(targetHttpUrl)
                 .get()
-                .header("User-Agent", USER_AGENT)
+                .header("User-Agent", BROWSER_ICON_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
                 .build()
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use null
                 val contentType = response.header("Content-Type").orEmpty()
                 if (!contentType.contains("html", ignoreCase = true)) return@use null
                 val finalUrl = response.request.url
-                val body = response.body?.string().orEmpty().take(128_000)
+                val body = readCappedString(response, 128_000L)
                 if (body.isBlank()) return@use null
                 finalUrl to body
             }
@@ -407,7 +431,7 @@ class FreshRssClient(
         val (pageUrl, html) = htmlResult
         val doc = Jsoup.parse(html, pageUrl.toString())
 
-        // 1. Prefer Web App Manifest icon (highest resolution raster icon).
+        // 1. Prefer Web App Manifest icon (highest resolution raster icon, skipping monochrome masks).
         val manifestHref = doc.selectFirst("link[rel=manifest]")?.attr("href")?.trim()
         val manifestUrl = manifestHref?.takeIf { it.isNotBlank() }?.let { pageUrl.resolve(it) }
         if (manifestUrl != null && isSafeWebUrl(manifestUrl.toString())) {
@@ -415,18 +439,22 @@ class FreshRssClient(
                 val req = Request.Builder()
                     .url(manifestUrl)
                     .get()
-                    .header("User-Agent", USER_AGENT)
+                    .header("User-Agent", BROWSER_ICON_USER_AGENT)
+                    .header("Accept", "application/manifest+json,application/json;q=0.9,*/*;q=0.8")
                     .build()
                 okHttpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
-                    val raw = resp.body?.string().orEmpty().take(64_000)
+                    val raw = readCappedString(resp, 64_000L)
                     pickBestManifestIcon(raw, manifestUrl)
                 }
             }.getOrNull()
-            if (manifestIcon != null) return@withContext manifestIcon
+            if (manifestIcon != null) {
+                websiteIconCache[originKey] = manifestIcon
+                return@withContext manifestIcon
+            }
         }
 
-        // 2. HTML apple-touch-icon / icon / shortcut icon links.
+        // 2. HTML apple-touch-icon / icon / shortcut icon links ranked by resolution.
         val iconCandidates = doc.select("link[rel~=^(?i)(apple-touch-icon(-precomposed)?|icon|shortcut\\s+icon)$]")
             .mapNotNull { el ->
                 val href = el.attr("href").trim()
@@ -447,8 +475,23 @@ class FreshRssClient(
             }
             .sortedByDescending { it.second }
 
-        iconCandidates.firstOrNull { !it.first.substringBefore('?').lowercase().endsWith(".svg") }?.first
+        val best = iconCandidates
+            .firstOrNull { !it.first.substringBefore('?').lowercase().endsWith(".svg") }
+            ?.first
             ?: originFavicon
+        websiteIconCache[originKey] = best
+        best
+    }
+
+    private fun readCappedString(response: okhttp3.Response, maxBytes: Long): String {
+        val body = response.body ?: return ""
+        val bytes = body.source().let { source ->
+            source.request(maxBytes + 1L)
+            val size = minOf(source.buffer.size, maxBytes)
+            source.buffer.readByteArray(size)
+        }
+        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+        return String(bytes, charset)
     }
 
     private fun fetchSubscriptionList(
@@ -511,6 +554,10 @@ class FreshRssClient(
             if (!isSafeWebUrl(resolved)) continue
             val type = item.optString("type").lowercase()
             if (type.contains("svg") || resolved.substringBefore('?').lowercase().endsWith(".svg")) {
+                continue
+            }
+            val purpose = item.optString("purpose").lowercase().trim()
+            if (purpose == "monochrome") {
                 continue
             }
             val score = parseIconSizeScore(item.optString("sizes"))
@@ -652,6 +699,8 @@ class FreshRssClient(
         private const val STATE_READ_SUFFIX = "/state/com.google/read"
         private const val STATE_STARRED_SUFFIX = "/state/com.google/starred"
         private const val USER_AGENT = "Dayfeed/1.0 (Android)"
+        private const val BROWSER_ICON_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
         fun isSafeWebUrl(url: String): Boolean {
             val parsed = url.toHttpUrlOrNull() ?: return false

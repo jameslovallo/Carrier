@@ -80,6 +80,8 @@ class ArticleRepository(
 
     fun observeSavedArticles(): Flow<List<ArticleEntity>> = articleDao.observeSavedArticles()
 
+    fun observeSavedCount(): Flow<Int> = articleDao.observeSavedCount()
+
     fun observeArticle(id: String): Flow<ArticleEntity?> = articleDao.observeArticle(id)
 
     suspend fun getCredentials(): FreshRssCredentials = credentialStore.getCredentials()
@@ -134,6 +136,12 @@ class ArticleRepository(
         return runCatching {
             val baseUrl = freshRssClient.normalizeApiBaseUrl(serverUrl)
             freshRssClient.discoverServerIconUrl(baseUrl)
+        }.getOrNull()
+    }
+
+    suspend fun discoverWebsiteIconUrl(siteUrl: String): String? {
+        return runCatching {
+            freshRssClient.discoverWebsiteIconUrl(siteUrl)
         }.getOrNull()
     }
 

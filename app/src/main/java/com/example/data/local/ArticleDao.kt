@@ -12,7 +12,7 @@ interface ArticleDao {
     @Query(
         """
         SELECT * FROM articles
-        WHERE isRead = 0 OR isSaved = 1 OR id IN (:keepIds)
+        WHERE isSaved = 0 AND (isRead = 0 OR id IN (:keepIds))
         ORDER BY publishedAtMillis DESC
         """
     )
@@ -21,7 +21,7 @@ interface ArticleDao {
     @Query(
         """
         SELECT * FROM articles
-        WHERE isRead = 0 OR isSaved = 1
+        WHERE isSaved = 0 AND isRead = 0
         ORDER BY publishedAtMillis DESC
         """
     )
@@ -35,6 +35,9 @@ interface ArticleDao {
         """
     )
     fun observeSavedArticles(): Flow<List<ArticleEntity>>
+
+    @Query("SELECT COUNT(*) FROM articles WHERE isSaved = 1")
+    fun observeSavedCount(): Flow<Int>
 
     @Query("SELECT * FROM articles WHERE id = :id LIMIT 1")
     fun observeArticle(id: String): Flow<ArticleEntity?>
