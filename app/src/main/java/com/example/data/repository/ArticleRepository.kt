@@ -11,6 +11,7 @@ import com.example.data.remote.FreshRssAuthException
 import com.example.data.remote.FreshRssClient
 import com.example.data.remote.RemoteFeedSearchResult
 import com.example.data.remote.RemoteSubscription
+import com.example.data.remote.isGoogleNewsUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -71,10 +73,16 @@ class ArticleRepository(
     }
 
     fun observeFeed(sessionKeepIds: List<String>): Flow<List<ArticleEntity>> {
-        return if (sessionKeepIds.isEmpty()) {
+        val baseFlow = if (sessionKeepIds.isEmpty()) {
             articleDao.observeUnreadAndSaved()
         } else {
             articleDao.observeFeed(sessionKeepIds)
+        }
+        return baseFlow.map { articles ->
+            val nowMillis = System.currentTimeMillis()
+            articles
+                .filter { shouldKeepForGoogleNewsRecency(it.url, it.publishedAtMillis, it.isSaved, nowMillis) }
+                .sortedByDescending { it.publishedAtMillis }
         }
     }
 
@@ -224,7 +232,10 @@ class ArticleRepository(
                 activeToken
             }
 
+            val nowMillis = System.currentTimeMillis()
             val remoteItems = freshRssClient.fetchUnreadAndStarred(baseUrl, activeAuthToken)
+                .filter { shouldKeepForGoogleNewsRecency(it.url, it.publishedAtMillis, it.isSaved, nowMillis) }
+                .sortedByDescending { it.publishedAtMillis }
             val existingById = articleDao.getArticlesByIds(remoteItems.map { it.id })
                 .associateBy { it.id }
 
@@ -500,4 +511,16 @@ class ArticleRepository(
             refreshedToken to block(refreshedToken)
         }
     }
+}
+
+internal const val GOOGLE_NEWS_MAX_AGE_MILLIS: Long = 30L * 24L * 60L * 60L * 1000L
+
+internal fun shouldKeepForGoogleNewsRecency(
+    url: String,
+    publishedAtMillis: Long,
+    isSaved: Boolean,
+    nowMillis: Long,
+): Boolean {
+    if (isSaved || !isGoogleNewsUrl(url)) return true
+    return publishedAtMillis >= nowMillis - GOOGLE_NEWS_MAX_AGE_MILLIS
 }

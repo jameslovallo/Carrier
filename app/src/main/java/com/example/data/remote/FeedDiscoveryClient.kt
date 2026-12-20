@@ -102,10 +102,11 @@ class FeedDiscoveryClient(
         if (trimmed.isEmpty() || looksLikeUrlOrDomain(trimmed)) return null
 
         val (hl, gl, ceid) = googleNewsLocaleParams(locale)
+        val filteredQuery = appendGoogleNewsRecencyFilter(trimmed)
         val feedUrl = GOOGLE_NEWS_RSS_SEARCH_URL
             .toHttpUrlOrNull()
             ?.newBuilder()
-            ?.addQueryParameter("q", trimmed)
+            ?.addQueryParameter("q", filteredQuery)
             ?.addQueryParameter("hl", hl)
             ?.addQueryParameter("gl", gl)
             ?.addQueryParameter("ceid", ceid)
@@ -118,7 +119,7 @@ class FeedDiscoveryClient(
             feedUrl = feedUrl,
             siteUrl = GOOGLE_NEWS_SITE_URL,
             iconUrl = GOOGLE_NEWS_ICON_URL,
-            description = "Google News topic feed for \"$trimmed\"",
+            description = "Google News topic feed for \"$trimmed\" (past 30 days)",
         )
     }
 
@@ -139,6 +140,10 @@ class FeedDiscoveryClient(
         }
 
         val builder = parsed.newBuilder().encodedPath(rewrittenPath)
+        if (rewrittenPath == "/rss/search") {
+            val rawQuery = parsed.queryParameter("q").orEmpty()
+            builder.setQueryParameter("q", appendGoogleNewsRecencyFilter(rawQuery))
+        }
         if (parsed.queryParameter("hl").isNullOrBlank()) builder.setQueryParameter("hl", hl)
         if (parsed.queryParameter("gl").isNullOrBlank()) builder.setQueryParameter("gl", gl)
         if (parsed.queryParameter("ceid").isNullOrBlank()) builder.setQueryParameter("ceid", ceid)
@@ -430,6 +435,7 @@ class FeedDiscoveryClient(
         private const val GOOGLE_NEWS_SITE_URL = "https://news.google.com/"
         private const val GOOGLE_NEWS_RSS_SEARCH_URL = "https://news.google.com/rss/search"
         private const val GOOGLE_NEWS_ICON_URL = "https://news.google.com/favicon.ico"
+        internal const val GOOGLE_NEWS_RECENCY_OPERATOR = "when:30d"
 
         private val DOMAIN_REGEX = Regex("""^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?::\d{1,5})?(?:/.*)?$""")
 
@@ -451,7 +457,19 @@ class FeedDiscoveryClient(
     }
 }
 
+private val GOOGLE_NEWS_DATE_OPERATOR_REGEX =
+    Regex("""\b(?:when|after|before):\S+""", RegexOption.IGNORE_CASE)
+
 internal fun isGoogleNewsUrl(url: String?): Boolean {
     val host = url?.trim()?.toHttpUrlOrNull()?.host ?: return false
     return host.equals("news.google.com", ignoreCase = true)
+}
+
+internal fun appendGoogleNewsRecencyFilter(query: String): String {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return trimmed
+    if (GOOGLE_NEWS_DATE_OPERATOR_REGEX.containsMatchIn(trimmed)) {
+        return trimmed
+    }
+    return "$trimmed ${FeedDiscoveryClient.GOOGLE_NEWS_RECENCY_OPERATOR}"
 }

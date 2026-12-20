@@ -1,7 +1,10 @@
 package com.example
 
 import com.example.data.remote.FeedDiscoveryClient
+import com.example.data.remote.appendGoogleNewsRecencyFilter
 import com.example.data.remote.isGoogleNewsUrl
+import com.example.data.repository.GOOGLE_NEWS_MAX_AGE_MILLIS
+import com.example.data.repository.shouldKeepForGoogleNewsRecency
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -74,9 +77,10 @@ class FeedDiscoveryClientTest {
         val feed = client.buildGoogleNewsSearchFeed("electric vehicles", java.util.Locale.US)
         assertEquals("Google News — electric vehicles", feed?.title)
         assertEquals(
-            "https://news.google.com/rss/search?q=electric%20vehicles&hl=en-US&gl=US&ceid=US%3Aen",
+            "https://news.google.com/rss/search?q=electric%20vehicles%20when%3A30d&hl=en-US&gl=US&ceid=US%3Aen",
             feed?.feedUrl,
         )
+        assertEquals("Google News topic feed for \"electric vehicles\" (past 30 days)", feed?.description)
         assertEquals(null, client.buildGoogleNewsSearchFeed("   ", java.util.Locale.US))
         assertEquals(null, client.buildGoogleNewsSearchFeed("https://example.com", java.util.Locale.US))
     }
@@ -97,11 +101,32 @@ class FeedDiscoveryClientTest {
             java.util.Locale.US,
         )
         assertEquals(
-            "https://news.google.com/rss/search?q=AI+agents&hl=en-US&gl=US&ceid=US%3Aen",
+            "https://news.google.com/rss/search?q=AI%20agents%20when%3A30d&hl=en-US&gl=US&ceid=US%3Aen",
             search,
         )
 
         assertEquals(null, client.rewriteGoogleNewsTopicUrl("https://example.com/topics/123"))
+    }
+
+    @Test
+    fun `appendGoogleNewsRecencyFilter preserves existing date operators`() {
+        assertEquals("robotics when:30d", appendGoogleNewsRecencyFilter("robotics"))
+        assertEquals("robotics when:7d", appendGoogleNewsRecencyFilter("robotics when:7d"))
+        assertEquals("robotics after:2026-12-01", appendGoogleNewsRecencyFilter("robotics after:2026-12-01"))
+    }
+
+    @Test
+    fun `shouldKeepForGoogleNewsRecency filters only unsaved old google news items`() {
+        val now = 1_800_000_000_000L
+        val recent = now - (5L * 24L * 60L * 60L * 1000L)
+        val stale = now - GOOGLE_NEWS_MAX_AGE_MILLIS - 1_000L
+        val gNewsUrl = "https://news.google.com/rss/articles/CBMiABC123"
+        val normalUrl = "https://example.com/article"
+
+        assertTrue(shouldKeepForGoogleNewsRecency(gNewsUrl, recent, isSaved = false, nowMillis = now))
+        assertFalse(shouldKeepForGoogleNewsRecency(gNewsUrl, stale, isSaved = false, nowMillis = now))
+        assertTrue(shouldKeepForGoogleNewsRecency(gNewsUrl, stale, isSaved = true, nowMillis = now))
+        assertTrue(shouldKeepForGoogleNewsRecency(normalUrl, stale, isSaved = false, nowMillis = now))
     }
 
     @Test
