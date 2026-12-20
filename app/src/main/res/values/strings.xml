@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Dayfeed</string>
+    <string name="app_name">MoodRead</string>
 
     <!-- Header titles -->
     <string name="header_todays_news">Today</string>
