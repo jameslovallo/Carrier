@@ -594,8 +594,13 @@ private fun SummaryBottomSheet(
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
+            val badgeRes = if (summaryState is SummaryState.Ready && summaryState.isExtractiveFallback) {
+                R.string.reader_summary_badge_quick
+            } else {
+                R.string.reader_summary_badge
+            }
             Text(
-                text = stringResource(R.string.reader_summary_badge),
+                text = stringResource(badgeRes),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -632,6 +637,36 @@ private fun SummaryBottomSheet(
                             text = stringResource(R.string.reader_summary_downloading_unknown),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                is SummaryState.Streaming -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        summaryState.bullets.forEach { bullet ->
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "•",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(end = 12.dp),
+                                )
+                                Text(
+                                    text = bullet,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
                         )
                     }
                 }

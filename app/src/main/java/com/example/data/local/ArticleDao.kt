@@ -89,6 +89,13 @@ interface ArticleDao {
         now: Long = System.currentTimeMillis(),
     )
 
+    @Query("UPDATE articles SET summaryBulletsJson = :summaryJson, updatedAtMillis = :now WHERE id = :id")
+    suspend fun saveSummary(
+        id: String,
+        summaryJson: String,
+        now: Long = System.currentTimeMillis(),
+    )
+
     @Query(
         """
         DELETE FROM articles

@@ -15,6 +15,8 @@ import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.GenerativeModel as PromptGenerativeModel
 import com.google.mlkit.genai.prompt.ModelPreference
 import com.google.mlkit.genai.prompt.ModelReleaseStage
+import com.google.mlkit.genai.prompt.TextPart
+import com.google.mlkit.genai.prompt.generateContentRequest
 import com.google.mlkit.genai.prompt.generationConfig as promptGenerationConfig
 import com.google.mlkit.genai.prompt.modelConfig as promptModelConfig
 import com.google.mlkit.genai.summarization.Summarization
@@ -27,6 +29,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -36,7 +40,11 @@ sealed interface SummaryState {
     data object Checking : SummaryState
     data class Downloading(val progressPercent: Int?) : SummaryState
     data object Summarizing : SummaryState
-    data class Ready(val bullets: List<String>) : SummaryState
+    data class Streaming(val bullets: List<String>) : SummaryState
+    data class Ready(
+        val bullets: List<String>,
+        val isExtractiveFallback: Boolean = false,
+    ) : SummaryState
     data class Unavailable(val detail: String? = null) : SummaryState
     data object EmptyContent : SummaryState
     data class Error(val message: String) : SummaryState
@@ -45,13 +53,103 @@ sealed interface SummaryState {
 /**
  * Runs strictly on-device article summarization powered by Gemini Nano via Android AICore.
  *
- * Uses a multi-tier fallback chain so Pixel 8 / 8a (including devices with Preview models such as
- * Gemini Nano 4 Fast/Full installed in AICore Developer Preview) can run on-device Gemini Nano:
- * 1. ML Kit GenAI Summarization API (`com.google.mlkit:genai-summarization`)
- * 2. ML Kit GenAI Prompt API (`com.google.mlkit:genai-prompt`) — STABLE, then PREVIEW FAST, then PREVIEW FULL
- * 3. Google AI Edge AICore SDK (`com.google.ai.edge.aicore:aicore`, API 31+)
+ * Optimizations for fast latency (especially on CPU-backed Pixel 8 Preview models):
+ * - Caches the winning backend key in SharedPreferences to skip repeated multi-tier probing.
+ * - Keeps the winning Prompt API client warm in memory and supports non-blocking `prewarm()`.
+ * - Disables thinking tokens (`enableThinking = false`), caps output at 160 tokens, and trims
+ *   input to ~3,500 chars for dramatically faster prefill.
+ * - Streams bullets live via `generateContentStream()` as tokens arrive.
  */
 class GeminiNanoSummarizer(private val context: Context) {
+
+    private val prefs by lazy {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    private val inferenceMutex = Mutex()
+
+    @Volatile
+    private var cachedPromptLabel: String? = null
+
+    @Volatile
+    private var cachedPromptModel: PromptGenerativeModel? = null
+
+    @Volatile
+    private var cachedPromptMaxChars: Int = MAX_PROMPT_CHARS
+
+    private val promptCandidates: List<PromptCandidate> by lazy {
+        listOf(
+            PromptCandidate(BACKEND_PROMPT_STABLE) { Generation.getClient() },
+            PromptCandidate(BACKEND_PROMPT_PREVIEW_FAST) {
+                Generation.getClient(
+                    promptGenerationConfig {
+                        modelConfig = promptModelConfig {
+                            releaseStage = ModelReleaseStage.PREVIEW
+                            preference = ModelPreference.FAST
+                        }
+                    }
+                )
+            },
+            PromptCandidate(BACKEND_PROMPT_PREVIEW_FULL) {
+                Generation.getClient(
+                    promptGenerationConfig {
+                        modelConfig = promptModelConfig {
+                            releaseStage = ModelReleaseStage.PREVIEW
+                            preference = ModelPreference.FULL
+                        }
+                    }
+                )
+            },
+        )
+    }
+
+    /**
+     * Best-effort non-blocking model warmup called when an article opens so AICore is already
+     * loaded before the user taps Summarize. Never triggers model downloads.
+     */
+    suspend fun prewarm() = withContext(Dispatchers.IO) {
+        if (!inferenceMutex.tryLock()) return@withContext
+        try {
+            val activeModel = cachedPromptModel
+            if (activeModel != null) {
+                runCatching { activeModel.warmup() }
+                return@withContext
+            }
+
+            val savedBackend = prefs.getString(KEY_PREFERRED_BACKEND, null)
+            val orderedCandidates = if (savedBackend != null) {
+                val match = promptCandidates.firstOrNull { it.label == savedBackend }
+                if (match != null) listOf(match) else return@withContext
+            } else {
+                promptCandidates
+            }
+
+            for (candidate in orderedCandidates) {
+                var probe: PromptGenerativeModel? = null
+                try {
+                    probe = candidate.createClient()
+                    if (probe.checkStatus() == FeatureStatus.AVAILABLE) {
+                        val maxChars = resolvePromptMaxChars(probe)
+                        cachedPromptLabel = candidate.label
+                        cachedPromptModel = probe
+                        cachedPromptMaxChars = maxChars
+                        prefs.edit().putString(KEY_PREFERRED_BACKEND, candidate.label).apply()
+                        runCatching { probe.warmup() }
+                        probe = null
+                        return@withContext
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort warmup only.
+                } finally {
+                    runCatching { probe?.close() }
+                }
+            }
+        } finally {
+            inferenceMutex.unlock()
+        }
+    }
 
     fun summarize(articleTitle: String, articleText: String): Flow<SummaryState> = channelFlow {
         val cleanText = buildInputText(articleTitle, articleText)
@@ -63,57 +161,145 @@ class GeminiNanoSummarizer(private val context: Context) {
         send(SummaryState.Checking)
         val diagnostics = mutableListOf<String>()
 
-        // Tier 1: Turnkey ML Kit GenAI Summarization API (Pixel 9+, S25+, etc.)
-        val summarizerOutcome = tryMlKitSummarizer(cleanText) { state ->
-            trySend(state)
-        }
-        when (summarizerOutcome) {
-            is TierOutcome.Success -> {
-                send(SummaryState.Ready(summarizerOutcome.bullets))
-                return@channelFlow
-            }
-            is TierOutcome.Busy -> {
-                send(SummaryState.Error("Gemini Nano is busy. Try again in a moment."))
-                return@channelFlow
-            }
-            is TierOutcome.Fallback -> diagnostics += "Summarizer: ${summarizerOutcome.reason}"
-        }
+        inferenceMutex.withLock {
+            val savedBackend = cachedPromptLabel ?: prefs.getString(KEY_PREFERRED_BACKEND, null)
 
-        // Tier 2: ML Kit GenAI Prompt API (broader Gemini Nano support)
-        val promptOutcome = tryMlKitPromptApi(cleanText) { state ->
-            trySend(state)
-        }
-        when (promptOutcome) {
-            is TierOutcome.Success -> {
-                send(SummaryState.Ready(promptOutcome.bullets))
-                return@channelFlow
+            // Fast path: run immediately on the warm or previously working backend.
+            if (savedBackend != null) {
+                val fastOutcome = when (savedBackend) {
+                    BACKEND_MLKIT_SUMMARIZER -> tryMlKitSummarizer(cleanText) { trySend(it) }
+                    BACKEND_AICORE_EDGE -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        tryAiEdgeAicore(cleanText) { trySend(it) }
+                    } else {
+                        TierOutcome.Fallback("API < 31")
+                    }
+                    else -> tryFastPathPrompt(savedBackend, cleanText) { trySend(it) }
+                }
+                when (fastOutcome) {
+                    is TierOutcome.Success -> {
+                        send(SummaryState.Ready(fastOutcome.bullets))
+                        return@channelFlow
+                    }
+                    is TierOutcome.Busy -> {
+                        send(SummaryState.Error("Gemini Nano is busy. Try again in a moment."))
+                        return@channelFlow
+                    }
+                    is TierOutcome.Fallback -> {
+                        invalidateCachedBackend()
+                        diagnostics += "Cached($savedBackend): ${fastOutcome.reason}"
+                    }
+                }
             }
-            is TierOutcome.Busy -> {
-                send(SummaryState.Error("Gemini Nano is busy. Try again in a moment."))
-                return@channelFlow
-            }
-            is TierOutcome.Fallback -> diagnostics += "Prompt: ${promptOutcome.reason}"
-        }
 
-        // Tier 3: Direct Google AI Edge AICore SDK (Pixel 8 / 8 Pro / 8a on Android 12+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val edgeOutcome = tryAiEdgeAicore(cleanText) { state ->
-                trySend(state)
+            // Tier 1: Turnkey ML Kit GenAI Summarization API (Pixel 9+, S25+, etc.)
+            if (savedBackend != BACKEND_MLKIT_SUMMARIZER) {
+                val summarizerOutcome = tryMlKitSummarizer(cleanText) { trySend(it) }
+                when (summarizerOutcome) {
+                    is TierOutcome.Success -> {
+                        prefs.edit().putString(KEY_PREFERRED_BACKEND, BACKEND_MLKIT_SUMMARIZER).apply()
+                        send(SummaryState.Ready(summarizerOutcome.bullets))
+                        return@channelFlow
+                    }
+                    is TierOutcome.Busy -> {
+                        send(SummaryState.Error("Gemini Nano is busy. Try again in a moment."))
+                        return@channelFlow
+                    }
+                    is TierOutcome.Fallback -> diagnostics += "Summarizer: ${summarizerOutcome.reason}"
+                }
             }
-            when (edgeOutcome) {
+
+            // Tier 2: ML Kit GenAI Prompt API (STABLE, then PREVIEW FAST, then PREVIEW FULL)
+            val promptOutcome = tryMlKitPromptApi(cleanText) { trySend(it) }
+            when (promptOutcome) {
                 is TierOutcome.Success -> {
-                    send(SummaryState.Ready(edgeOutcome.bullets))
+                    send(SummaryState.Ready(promptOutcome.bullets))
                     return@channelFlow
                 }
                 is TierOutcome.Busy -> {
                     send(SummaryState.Error("Gemini Nano is busy. Try again in a moment."))
                     return@channelFlow
                 }
-                is TierOutcome.Fallback -> diagnostics += "AICore: ${edgeOutcome.reason}"
+                is TierOutcome.Fallback -> diagnostics += "Prompt: ${promptOutcome.reason}"
+            }
+
+            // Tier 3: Direct Google AI Edge AICore SDK (Pixel 8 / 8 Pro / 8a on Android 12+)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && savedBackend != BACKEND_AICORE_EDGE) {
+                val edgeOutcome = tryAiEdgeAicore(cleanText) { trySend(it) }
+                when (edgeOutcome) {
+                    is TierOutcome.Success -> {
+                        prefs.edit().putString(KEY_PREFERRED_BACKEND, BACKEND_AICORE_EDGE).apply()
+                        send(SummaryState.Ready(edgeOutcome.bullets))
+                        return@channelFlow
+                    }
+                    is TierOutcome.Busy -> {
+                        send(SummaryState.Error("Gemini Nano is busy. Try again in a moment."))
+                        return@channelFlow
+                    }
+                    is TierOutcome.Fallback -> diagnostics += "AICore: ${edgeOutcome.reason}"
+                }
             }
         }
 
         send(SummaryState.Unavailable(detail = diagnostics.joinToString("; ").ifBlank { null }))
+    }
+
+    private fun invalidateCachedBackend() {
+        val old = cachedPromptModel
+        cachedPromptModel = null
+        cachedPromptLabel = null
+        cachedPromptMaxChars = MAX_PROMPT_CHARS
+        runCatching { old?.close() }
+        prefs.edit().remove(KEY_PREFERRED_BACKEND).apply()
+    }
+
+    private suspend fun tryFastPathPrompt(
+        label: String,
+        cleanText: String,
+        emitState: (SummaryState) -> Unit,
+    ): TierOutcome {
+        val candidate = promptCandidates.firstOrNull { it.label == label }
+            ?: return TierOutcome.Fallback("unknown candidate")
+
+        val warmModel = cachedPromptModel
+        if (warmModel != null && cachedPromptLabel == label) {
+            return runStreamingInference(
+                model = warmModel,
+                maxChars = cachedPromptMaxChars,
+                cleanText = cleanText,
+                emitState = emitState,
+            )
+        }
+
+        var model: PromptGenerativeModel? = null
+        return try {
+            model = candidate.createClient()
+            val status = model.checkStatus()
+            if (status != FeatureStatus.AVAILABLE) {
+                return TierOutcome.Fallback("status=$status")
+            }
+            val maxChars = resolvePromptMaxChars(model)
+            val outcome = runStreamingInference(model, maxChars, cleanText, emitState)
+            if (outcome is TierOutcome.Success) {
+                cachedPromptLabel = candidate.label
+                cachedPromptModel = model
+                cachedPromptMaxChars = maxChars
+                model = null
+            }
+            outcome
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GenAiException) {
+            if (e.errorCode == GenAiException.ErrorCode.BUSY) {
+                TierOutcome.Busy
+            } else {
+                val detail = e.message?.take(120)?.takeIf { it.isNotBlank() }
+                TierOutcome.Fallback(if (detail != null) "code=${e.errorCode} $detail" else "code=${e.errorCode}")
+            }
+        } catch (e: Throwable) {
+            TierOutcome.Fallback(e.javaClass.simpleName)
+        } finally {
+            runCatching { model?.close() }
+        }
     }
 
     private sealed interface TierOutcome {
@@ -157,7 +343,8 @@ class GeminiNanoSummarizer(private val context: Context) {
             }
 
             emitState(SummaryState.Summarizing)
-            val request = SummarizationRequest.builder(cleanText).build()
+            val truncated = truncateForPrompt(cleanText, MAX_PROMPT_CHARS)
+            val request = SummarizationRequest.builder(truncated).build()
             val result = summarizer.runInference(request).await()
             val bullets = parseBullets(result.summary)
             if (bullets.isEmpty()) {
@@ -190,37 +377,13 @@ class GeminiNanoSummarizer(private val context: Context) {
         cleanText: String,
         emitState: (SummaryState) -> Unit,
     ): TierOutcome {
-        val candidates = listOf(
-            PromptCandidate("stable") { Generation.getClient() },
-            PromptCandidate("preview-fast") {
-                Generation.getClient(
-                    promptGenerationConfig {
-                        modelConfig = promptModelConfig {
-                            releaseStage = ModelReleaseStage.PREVIEW
-                            preference = ModelPreference.FAST
-                        }
-                    }
-                )
-            },
-            PromptCandidate("preview-full") {
-                Generation.getClient(
-                    promptGenerationConfig {
-                        modelConfig = promptModelConfig {
-                            releaseStage = ModelReleaseStage.PREVIEW
-                            preference = ModelPreference.FULL
-                        }
-                    }
-                )
-            },
-        )
-
         val reasons = mutableListOf<String>()
         val availableCandidates = mutableListOf<PromptCandidate>()
         val downloadableCandidates = mutableListOf<Pair<PromptCandidate, Int>>()
 
-        // Pass 1: inspect statuses first so an already-installed Preview model is used immediately
-        // instead of triggering an unnecessary download for another tier.
-        for (candidate in candidates) {
+        // Pass 1: inspect statuses first so an already-installed Preview FAST model is used
+        // immediately instead of triggering an unnecessary download for another tier.
+        for (candidate in promptCandidates) {
             var probe: PromptGenerativeModel? = null
             try {
                 probe = candidate.createClient()
@@ -246,13 +409,29 @@ class GeminiNanoSummarizer(private val context: Context) {
 
         // Pass 2: run inference on available candidates first, then downloadable ones if none available.
         for (candidate in availableCandidates) {
-            when (val outcome = runPromptCandidate(candidate, needsDownload = false, initialStatus = FeatureStatus.AVAILABLE, cleanText = cleanText, emitState = emitState)) {
+            when (
+                val outcome = runPromptCandidate(
+                    candidate = candidate,
+                    needsDownload = false,
+                    initialStatus = FeatureStatus.AVAILABLE,
+                    cleanText = cleanText,
+                    emitState = emitState,
+                )
+            ) {
                 is TierOutcome.Success, TierOutcome.Busy -> return outcome
                 is TierOutcome.Fallback -> reasons += "${candidate.label}=${outcome.reason}"
             }
         }
         for ((candidate, status) in downloadableCandidates) {
-            when (val outcome = runPromptCandidate(candidate, needsDownload = true, initialStatus = status, cleanText = cleanText, emitState = emitState)) {
+            when (
+                val outcome = runPromptCandidate(
+                    candidate = candidate,
+                    needsDownload = true,
+                    initialStatus = status,
+                    cleanText = cleanText,
+                    emitState = emitState,
+                )
+            ) {
                 is TierOutcome.Success, TierOutcome.Busy -> return outcome
                 is TierOutcome.Fallback -> reasons += "${candidate.label}=${outcome.reason}"
             }
@@ -298,21 +477,16 @@ class GeminiNanoSummarizer(private val context: Context) {
                 }
             }
 
-            emitState(SummaryState.Summarizing)
-            val maxChars = runCatching {
-                val tokenLimit = model.getTokenLimit()
-                if (tokenLimit > 256) ((tokenLimit - 256) * 3).coerceIn(1_500, MAX_PROMPT_CHARS) else MAX_PROMPT_CHARS
-            }.getOrDefault(MAX_PROMPT_CHARS)
-
-            val prompt = buildSummaryPrompt(cleanText, maxChars)
-            val response = model.generateContent(prompt)
-            val raw = response.candidates.firstOrNull()?.text.orEmpty()
-            val bullets = parseBullets(raw)
-            if (bullets.isEmpty()) {
-                TierOutcome.Fallback("empty result")
-            } else {
-                TierOutcome.Success(bullets)
+            val maxChars = resolvePromptMaxChars(model)
+            val outcome = runStreamingInference(model, maxChars, cleanText, emitState)
+            if (outcome is TierOutcome.Success) {
+                cachedPromptLabel = candidate.label
+                cachedPromptModel = model
+                cachedPromptMaxChars = maxChars
+                prefs.edit().putString(KEY_PREFERRED_BACKEND, candidate.label).apply()
+                model = null
             }
+            outcome
         } catch (e: CancellationException) {
             throw e
         } catch (e: GenAiException) {
@@ -327,6 +501,77 @@ class GeminiNanoSummarizer(private val context: Context) {
         } finally {
             runCatching { model?.close() }
         }
+    }
+
+    private suspend fun runStreamingInference(
+        model: PromptGenerativeModel,
+        maxChars: Int,
+        cleanText: String,
+        emitState: (SummaryState) -> Unit,
+    ): TierOutcome {
+        emitState(SummaryState.Summarizing)
+        val prompt = buildSummaryPrompt(cleanText, maxChars)
+        val request = generateContentRequest(TextPart(prompt)) {
+            temperature = 0.2f
+            topK = 16
+            maxOutputTokens = MAX_OUTPUT_TOKENS
+            enableThinking = false
+        }
+
+        val accumulated = StringBuilder()
+        var streamProducedText = false
+        try {
+            model.generateContentStream(request).collect { response ->
+                val chunk = response.candidates.firstOrNull()?.text.orEmpty()
+                if (chunk.isEmpty()) return@collect
+                streamProducedText = true
+                // Guard against both delta-style and cumulative streaming implementations.
+                val current = accumulated.toString()
+                if (current.length >= 8 && chunk.startsWith(current)) {
+                    accumulated.setLength(0)
+                    accumulated.append(chunk)
+                } else {
+                    accumulated.append(chunk)
+                }
+                val partialBullets = parseBullets(accumulated.toString())
+                if (partialBullets.isNotEmpty()) {
+                    emitState(SummaryState.Streaming(partialBullets))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GenAiException) {
+            if (e.errorCode == GenAiException.ErrorCode.BUSY) return TierOutcome.Busy
+            if (!streamProducedText) {
+                val fallbackResponse = model.generateContent(request)
+                accumulated.setLength(0)
+                accumulated.append(fallbackResponse.candidates.firstOrNull()?.text.orEmpty())
+            }
+        } catch (_: Throwable) {
+            if (!streamProducedText) {
+                val fallbackResponse = model.generateContent(request)
+                accumulated.setLength(0)
+                accumulated.append(fallbackResponse.candidates.firstOrNull()?.text.orEmpty())
+            }
+        }
+
+        val bullets = parseBullets(accumulated.toString())
+        return if (bullets.isEmpty()) {
+            TierOutcome.Fallback("empty result")
+        } else {
+            TierOutcome.Success(bullets)
+        }
+    }
+
+    private suspend fun resolvePromptMaxChars(model: PromptGenerativeModel): Int {
+        return runCatching {
+            val tokenLimit = model.getTokenLimit()
+            if (tokenLimit > 256) {
+                ((tokenLimit - 256) * 3).coerceIn(1_500, MAX_PROMPT_CHARS)
+            } else {
+                MAX_PROMPT_CHARS
+            }
+        }.getOrDefault(MAX_PROMPT_CHARS)
     }
 
     private suspend fun tryAiEdgeAicore(
@@ -358,7 +603,7 @@ class GeminiNanoSummarizer(private val context: Context) {
                 context = this@GeminiNanoSummarizer.context.applicationContext
                 temperature = 0.2f
                 topK = 16
-                maxOutputTokens = 256
+                maxOutputTokens = MAX_OUTPUT_TOKENS
             }
 
             model = EdgeGenerativeModel(
@@ -423,14 +668,17 @@ class GeminiNanoSummarizer(private val context: Context) {
         })
     }
 
-    private fun buildSummaryPrompt(cleanText: String, maxChars: Int): String {
-        val truncated = if (cleanText.length > maxChars) {
+    private fun truncateForPrompt(cleanText: String, maxChars: Int): String {
+        return if (cleanText.length > maxChars) {
             cleanText.substring(0, maxChars).substringBeforeLast(' ')
         } else {
             cleanText
         }
-        return "Summarize the following news article in exactly 3 concise bullet points. " +
-            "Return only the 3 bullet points starting with '- '.\n\n$truncated"
+    }
+
+    private fun buildSummaryPrompt(cleanText: String, maxChars: Int): String {
+        val truncated = truncateForPrompt(cleanText, maxChars)
+        return "Summarize in 3 short bullet points starting with '- ':\n\n$truncated"
     }
 
     private fun buildInputText(title: String, body: String): String {
@@ -462,8 +710,18 @@ class GeminiNanoSummarizer(private val context: Context) {
     }
 
     companion object {
+        private const val PREFS_NAME = "dayfeed_ai_prefs"
+        private const val KEY_PREFERRED_BACKEND = "preferred_backend"
+
+        private const val BACKEND_MLKIT_SUMMARIZER = "mlkit-summarizer"
+        private const val BACKEND_PROMPT_STABLE = "stable"
+        private const val BACKEND_PROMPT_PREVIEW_FAST = "preview-fast"
+        private const val BACKEND_PROMPT_PREVIEW_FULL = "preview-full"
+        private const val BACKEND_AICORE_EDGE = "aicore-edge"
+
         private const val MIN_INPUT_CHARS = 80
-        private const val MAX_PROMPT_CHARS = 10_000
-        private const val MAX_EDGE_CHARS = 9_000
+        private const val MAX_PROMPT_CHARS = 3_500
+        private const val MAX_EDGE_CHARS = 3_500
+        private const val MAX_OUTPUT_TOKENS = 160
     }
 }

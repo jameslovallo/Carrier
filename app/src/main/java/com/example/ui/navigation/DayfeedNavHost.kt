@@ -16,7 +16,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.AppContainer
 import com.example.ai.ArticleSpeechController
-import com.example.ai.GeminiNanoSummarizer
 import com.example.ui.feed.FeedScreen
 import com.example.ui.feed.FeedViewModel
 import com.example.ui.reader.ArticleReaderScreen
@@ -110,7 +109,7 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                 factory = ArticleReaderViewModel.Factory(
                     articleId = articleId,
                     repository = appContainer.repository,
-                    summarizer = GeminiNanoSummarizer(context.applicationContext),
+                    summarizer = appContainer.summarizer,
                     speechController = ArticleSpeechController(context.applicationContext),
                 ),
             )

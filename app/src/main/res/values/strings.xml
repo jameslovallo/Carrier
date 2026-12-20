@@ -91,4 +91,5 @@
     <string name="reader_tts_error">Couldn\'t read article aloud.</string>
     <string name="reader_no_content">Full text couldn\'t be extracted from this article.</string>
     <string name="reader_summary_badge">On-device Gemini Nano</string>
+    <string name="reader_summary_badge_quick">Quick summary</string>
 </resources>

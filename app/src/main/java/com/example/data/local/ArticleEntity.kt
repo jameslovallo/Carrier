@@ -14,6 +14,7 @@ data class ArticleEntity(
     val rawContentHtml: String,
     val parsedContentJson: String? = null,
     val parsedPlainText: String? = null,
+    val summaryBulletsJson: String? = null,
     val isRead: Boolean = false,
     val isSaved: Boolean = false,
     val pendingReadSync: Boolean = false,

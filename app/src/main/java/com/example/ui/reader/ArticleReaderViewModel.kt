@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.ai.ArticleSpeechController
+import com.example.ai.ExtractiveSummarizer
 import com.example.ai.GeminiNanoSummarizer
 import com.example.ai.SpeechState
 import com.example.ai.SummaryState
@@ -11,6 +12,7 @@ import com.example.data.local.ArticleEntity
 import com.example.data.parser.ArticleBlock
 import com.example.data.repository.ArticleRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +42,7 @@ class ArticleReaderViewModel(
     val speechState: StateFlow<SpeechState> = speechController.state
 
     private var summaryJob: Job? = null
+    private var fallbackWatchdogJob: Job? = null
 
     init {
         loadArticle()
@@ -50,6 +53,7 @@ class ArticleReaderViewModel(
             _uiState.update { it.copy(isLoading = true) }
             val loaded = repository.loadFullArticle(articleId)
             if (loaded != null) {
+                val cachedBullets = repository.deserializeSummary(loaded.article.summaryBulletsJson)
                 _uiState.update {
                     it.copy(
                         article = loaded.article,
@@ -57,9 +61,18 @@ class ArticleReaderViewModel(
                         plainText = loaded.plainText,
                         heroImageUrl = loaded.heroImageUrl,
                         isLoading = false,
+                        summaryState = if (cachedBullets != null) {
+                            SummaryState.Ready(bullets = cachedBullets, isExtractiveFallback = false)
+                        } else {
+                            it.summaryState
+                        },
                     )
                 }
                 repository.markRead(articleId)
+                // Warm up Gemini Nano quietly while the user reads if this article has no cached summary yet.
+                if (cachedBullets == null && loaded.plainText.isNotBlank()) {
+                    viewModelScope.launch { summarizer.prewarm() }
+                }
             } else {
                 _uiState.update { it.copy(isLoading = false) }
             }
@@ -80,16 +93,76 @@ class ArticleReaderViewModel(
         if (state.summaryState is SummaryState.Ready ||
             state.summaryState is SummaryState.Checking ||
             state.summaryState is SummaryState.Downloading ||
-            state.summaryState is SummaryState.Summarizing
+            state.summaryState is SummaryState.Summarizing ||
+            state.summaryState is SummaryState.Streaming
         ) {
             return
         }
         val title = state.article?.title.orEmpty()
         val body = state.plainText
         summaryJob?.cancel()
+        fallbackWatchdogJob?.cancel()
+
+        val extractiveFallback = {
+            ExtractiveSummarizer.summarize(title, body)
+        }
+
+        fallbackWatchdogJob = viewModelScope.launch {
+            delay(EXTRACTIVE_FALLBACK_TIMEOUT_MS)
+            val current = _uiState.value.summaryState
+            if (current is SummaryState.Idle ||
+                current is SummaryState.Checking ||
+                current is SummaryState.Summarizing
+            ) {
+                val quickBullets = extractiveFallback()
+                if (quickBullets.isNotEmpty()) {
+                    summaryJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            summaryState = SummaryState.Ready(
+                                bullets = quickBullets,
+                                isExtractiveFallback = true,
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
         summaryJob = viewModelScope.launch {
             summarizer.summarize(title, body).collect { nextState ->
-                _uiState.update { it.copy(summaryState = nextState) }
+                when (nextState) {
+                    is SummaryState.Streaming, is SummaryState.Downloading, SummaryState.EmptyContent -> {
+                        fallbackWatchdogJob?.cancel()
+                        _uiState.update { it.copy(summaryState = nextState) }
+                    }
+                    is SummaryState.Ready -> {
+                        fallbackWatchdogJob?.cancel()
+                        _uiState.update { it.copy(summaryState = nextState) }
+                        if (!nextState.isExtractiveFallback) {
+                            repository.saveSummary(articleId, nextState.bullets)
+                        }
+                    }
+                    is SummaryState.Unavailable, is SummaryState.Error -> {
+                        fallbackWatchdogJob?.cancel()
+                        val quickBullets = extractiveFallback()
+                        if (quickBullets.isNotEmpty()) {
+                            _uiState.update {
+                                it.copy(
+                                    summaryState = SummaryState.Ready(
+                                        bullets = quickBullets,
+                                        isExtractiveFallback = true,
+                                    )
+                                )
+                            }
+                        } else {
+                            _uiState.update { it.copy(summaryState = nextState) }
+                        }
+                    }
+                    else -> {
+                        _uiState.update { it.copy(summaryState = nextState) }
+                    }
+                }
             }
         }
     }
@@ -99,9 +172,14 @@ class ArticleReaderViewModel(
     }
 
     override fun onCleared() {
+        fallbackWatchdogJob?.cancel()
         summaryJob?.cancel()
         speechController.release()
         super.onCleared()
+    }
+
+    companion object {
+        private const val EXTRACTIVE_FALLBACK_TIMEOUT_MS = 2_000L
     }
 
     class Factory(

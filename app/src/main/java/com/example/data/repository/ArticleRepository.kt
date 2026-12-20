@@ -21,6 +21,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
 
@@ -46,6 +48,8 @@ class ArticleRepository(
     private val syncMutex = Mutex()
     private val enrichSemaphore = Semaphore(4)
     private val attemptedImageLookupIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val summaryListAdapter = Moshi.Builder().build()
+        .adapter<List<String>>(Types.newParameterizedType(List::class.java, String::class.java))
     private val _sessionKeepIds = MutableStateFlow<Set<String>>(emptySet())
 
     // Keeps articles marked read during the current session (by scrolling past or opening them)
@@ -198,6 +202,7 @@ class ArticleRepository(
                         rawContentHtml = remote.rawContentHtml.ifBlank { existing.rawContentHtml },
                         parsedContentJson = existing.parsedContentJson,
                         parsedPlainText = existing.parsedPlainText,
+                        summaryBulletsJson = existing.summaryBulletsJson,
                         isRead = if (existing.pendingReadSync) existing.isRead else remote.isRead,
                         isSaved = if (existing.pendingSaveSync) existing.isSaved else remote.isSaved,
                         pendingReadSync = existing.pendingReadSync,
@@ -373,6 +378,22 @@ class ArticleRepository(
                 }
             }
         }
+    }
+
+    suspend fun saveSummary(articleId: String, bullets: List<String>) {
+        if (bullets.isEmpty()) return
+        articleDao.saveSummary(
+            id = articleId,
+            summaryJson = summaryListAdapter.toJson(bullets),
+        )
+    }
+
+    fun deserializeSummary(json: String?): List<String>? {
+        if (json.isNullOrBlank()) return null
+        return runCatching { summaryListAdapter.fromJson(json) }
+            .getOrNull()
+            ?.filter { it.isNotBlank() }
+            ?.takeIf { it.isNotEmpty() }
     }
 
     private suspend fun pushPendingChanges(

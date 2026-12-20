@@ -186,18 +186,15 @@ fun FeedScreen(
                             subtitle = stringResource(R.string.feed_empty_unconfigured_subtitle),
                             actionLabel = stringResource(R.string.feed_open_settings),
                             onAction = onOpenSettings,
-                            topPadding = headerHeightDp,
-                            bottomPadding = navBarBottom,
+                            topPadding = headerHeightDp + 32.dp,
+                            bottomPadding = navBarBottom + 32.dp,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
 
                     uiState.hasLoadedInitialState && uiState.articles.isEmpty() && uiState.isConfigured && !uiState.isRefreshing -> {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                top = headerHeightDp,
-                                bottom = navBarBottom + 32.dp,
-                            ),
                         ) {
                             item {
                                 EmptyFeedState(
@@ -205,8 +202,9 @@ fun FeedScreen(
                                     subtitle = stringResource(R.string.feed_empty_caught_up_subtitle),
                                     actionLabel = null,
                                     onAction = null,
-                                    topPadding = 40.dp,
-                                    bottomPadding = 0.dp,
+                                    topPadding = headerHeightDp + 32.dp,
+                                    bottomPadding = navBarBottom + 32.dp,
+                                    modifier = Modifier.fillParentMaxSize(),
                                 )
                             }
                         }
@@ -646,13 +644,13 @@ private fun EmptyFeedState(
     onAction: (() -> Unit)?,
     topPadding: androidx.compose.ui.unit.Dp,
     bottomPadding: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
+        modifier = modifier
             .padding(
-                top = topPadding + 48.dp,
-                bottom = bottomPadding + 32.dp,
+                top = topPadding,
+                bottom = bottomPadding,
                 start = 32.dp,
                 end = 32.dp,
             ),

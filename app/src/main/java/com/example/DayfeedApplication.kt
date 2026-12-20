@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import com.example.ai.GeminiNanoSummarizer
 import com.example.data.local.CredentialStore
 import com.example.data.local.DayfeedDatabase
 import com.example.data.parser.ArticleContentParser
@@ -14,6 +15,7 @@ class AppContainer(context: Context) {
     val credentialStore: CredentialStore = CredentialStore(context)
     val freshRssClient: FreshRssClient = FreshRssClient()
     val contentParser: ArticleContentParser = ArticleContentParser()
+    val summarizer: GeminiNanoSummarizer = GeminiNanoSummarizer(context.applicationContext)
     val repository: ArticleRepository = ArticleRepository(
         articleDao = database.articleDao(),
         credentialStore = credentialStore,
