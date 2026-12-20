@@ -101,11 +101,11 @@ class ArticleReaderViewModel(
                     )
                 }
                 repository.markRead(articleId)
-                // Warm up Gemini Nano quietly while the user reads if this article has no cached summary yet.
+                // Kick off the summary quietly in the background while the user reads so the
+                // Summary mode is already ready (or streaming) when selected.
                 if (cachedBullets == null && loaded.plainText.isNotBlank()) {
-                    viewModelScope.launch { summarizer.prewarm() }
-                }
-                if (_uiState.value.selectedMode == ReaderMode.SUMMARY) {
+                    ensureSummaryLoaded()
+                } else if (_uiState.value.selectedMode == ReaderMode.SUMMARY) {
                     ensureSummaryLoaded()
                 }
             } else {

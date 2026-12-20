@@ -54,11 +54,11 @@ sealed interface SummaryState {
  * Runs strictly on-device article summarization powered by Gemini Nano via Android AICore.
  *
  * Optimizations for fast latency (especially on CPU-backed Pixel 8 Preview models):
- * - Caches the winning backend key in SharedPreferences to skip repeated multi-tier probing.
- * - Keeps the winning Prompt API client warm in memory and supports non-blocking `prewarm()`.
- * - Disables thinking tokens (`enableThinking = false`), caps output at 160 tokens, and trims
- *   input to ~3,500 chars for dramatically faster prefill.
- * - Streams bullets live via `generateContentStream()` as tokens arrive.
+ * - Pre-condenses long articles via `ExtractiveSummarizer` to ~1,800 chars before prefill.
+ * - Uses greedy decoding (`temperature = 0f`, `topK = 1`), disables thinking tokens, and caps
+ *   output at 96 tokens for two crisp sentences.
+ * - Caches the winning backend key in SharedPreferences and keeps both Prompt API and Edge AICore
+ *   models warm in memory with live `generateContentStream()` output.
  */
 class GeminiNanoSummarizer(private val context: Context) {
 
@@ -76,6 +76,9 @@ class GeminiNanoSummarizer(private val context: Context) {
 
     @Volatile
     private var cachedPromptMaxChars: Int = MAX_PROMPT_CHARS
+
+    @Volatile
+    private var cachedEdgeModel: EdgeGenerativeModel? = null
 
     private val promptCandidates: List<PromptCandidate> by lazy {
         listOf(
@@ -117,6 +120,10 @@ class GeminiNanoSummarizer(private val context: Context) {
             }
 
             val savedBackend = prefs.getString(KEY_PREFERRED_BACKEND, null)
+            if (savedBackend == BACKEND_AICORE_EDGE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                warmEdgeModel()
+                return@withContext
+            }
             val orderedCandidates = if (savedBackend != null) {
                 val match = promptCandidates.firstOrNull { it.label == savedBackend }
                 if (match != null) listOf(match) else return@withContext
@@ -157,6 +164,13 @@ class GeminiNanoSummarizer(private val context: Context) {
             send(SummaryState.EmptyContent)
             return@channelFlow
         }
+        val condensedBody = ExtractiveSummarizer.condenseForPrompt(
+            articleTitle = articleTitle,
+            articleText = articleText,
+            maxSentences = CONDENSED_MAX_SENTENCES,
+            maxChars = MAX_PROMPT_CHARS,
+        )
+        val condensedInput = buildInputText(articleTitle, condensedBody)
 
         send(SummaryState.Checking)
         val diagnostics = mutableListOf<String>()
@@ -167,13 +181,13 @@ class GeminiNanoSummarizer(private val context: Context) {
             // Fast path: run immediately on the warm or previously working backend.
             if (savedBackend != null) {
                 val fastOutcome = when (savedBackend) {
-                    BACKEND_MLKIT_SUMMARIZER -> tryMlKitSummarizer(cleanText) { trySend(it) }
+                    BACKEND_MLKIT_SUMMARIZER -> tryMlKitSummarizer(condensedInput) { trySend(it) }
                     BACKEND_AICORE_EDGE -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        tryAiEdgeAicore(cleanText) { trySend(it) }
+                        tryAiEdgeAicore(condensedInput) { trySend(it) }
                     } else {
                         TierOutcome.Fallback("API < 31")
                     }
-                    else -> tryFastPathPrompt(savedBackend, cleanText) { trySend(it) }
+                    else -> tryFastPathPrompt(savedBackend, condensedInput) { trySend(it) }
                 }
                 when (fastOutcome) {
                     is TierOutcome.Success -> {
@@ -193,7 +207,7 @@ class GeminiNanoSummarizer(private val context: Context) {
 
             // Tier 1: Turnkey ML Kit GenAI Summarization API (Pixel 9+, S25+, etc.)
             if (savedBackend != BACKEND_MLKIT_SUMMARIZER) {
-                val summarizerOutcome = tryMlKitSummarizer(cleanText) { trySend(it) }
+                val summarizerOutcome = tryMlKitSummarizer(condensedInput) { trySend(it) }
                 when (summarizerOutcome) {
                     is TierOutcome.Success -> {
                         prefs.edit().putString(KEY_PREFERRED_BACKEND, BACKEND_MLKIT_SUMMARIZER).apply()
@@ -209,7 +223,7 @@ class GeminiNanoSummarizer(private val context: Context) {
             }
 
             // Tier 2: ML Kit GenAI Prompt API (STABLE, then PREVIEW FAST, then PREVIEW FULL)
-            val promptOutcome = tryMlKitPromptApi(cleanText) { trySend(it) }
+            val promptOutcome = tryMlKitPromptApi(condensedInput) { trySend(it) }
             when (promptOutcome) {
                 is TierOutcome.Success -> {
                     send(SummaryState.Ready(promptOutcome.bullets))
@@ -224,7 +238,7 @@ class GeminiNanoSummarizer(private val context: Context) {
 
             // Tier 3: Direct Google AI Edge AICore SDK (Pixel 8 / 8 Pro / 8a on Android 12+)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && savedBackend != BACKEND_AICORE_EDGE) {
-                val edgeOutcome = tryAiEdgeAicore(cleanText) { trySend(it) }
+                val edgeOutcome = tryAiEdgeAicore(condensedInput) { trySend(it) }
                 when (edgeOutcome) {
                     is TierOutcome.Success -> {
                         prefs.edit().putString(KEY_PREFERRED_BACKEND, BACKEND_AICORE_EDGE).apply()
@@ -244,11 +258,14 @@ class GeminiNanoSummarizer(private val context: Context) {
     }
 
     private fun invalidateCachedBackend() {
-        val old = cachedPromptModel
+        val oldPrompt = cachedPromptModel
         cachedPromptModel = null
         cachedPromptLabel = null
         cachedPromptMaxChars = MAX_PROMPT_CHARS
-        runCatching { old?.close() }
+        runCatching { oldPrompt?.close() }
+        val oldEdge = cachedEdgeModel
+        cachedEdgeModel = null
+        runCatching { oldEdge?.close() }
         prefs.edit().remove(KEY_PREFERRED_BACKEND).apply()
     }
 
@@ -314,7 +331,7 @@ class GeminiNanoSummarizer(private val context: Context) {
     ): TierOutcome {
         val options = SummarizerOptions.builder(context.applicationContext)
             .setInputType(SummarizerOptions.InputType.ARTICLE)
-            .setOutputType(SummarizerOptions.OutputType.THREE_BULLETS)
+            .setOutputType(SummarizerOptions.OutputType.TWO_BULLETS)
             .setLanguage(SummarizerOptions.Language.ENGLISH)
             .setLongInputAutoTruncationEnabled(true)
             .build()
@@ -346,7 +363,7 @@ class GeminiNanoSummarizer(private val context: Context) {
             val truncated = truncateForPrompt(cleanText, MAX_PROMPT_CHARS)
             val request = SummarizationRequest.builder(truncated).build()
             val result = summarizer.runInference(request).await()
-            val bullets = parseBullets(result.summary)
+            val bullets = parseSentences(result.summary)
             if (bullets.isEmpty()) {
                 TierOutcome.Fallback("empty result")
             } else {
@@ -512,8 +529,8 @@ class GeminiNanoSummarizer(private val context: Context) {
         emitState(SummaryState.Summarizing)
         val prompt = buildSummaryPrompt(cleanText, maxChars)
         val request = generateContentRequest(TextPart(prompt)) {
-            temperature = 0.2f
-            topK = 16
+            temperature = 0f
+            topK = 1
             maxOutputTokens = MAX_OUTPUT_TOKENS
             enableThinking = false
         }
@@ -533,9 +550,9 @@ class GeminiNanoSummarizer(private val context: Context) {
                 } else {
                     accumulated.append(chunk)
                 }
-                val partialBullets = parseBullets(accumulated.toString())
-                if (partialBullets.isNotEmpty()) {
-                    emitState(SummaryState.Streaming(partialBullets))
+                val partialSentences = parseSentences(accumulated.toString())
+                if (partialSentences.isNotEmpty()) {
+                    emitState(SummaryState.Streaming(partialSentences))
                 }
             }
         } catch (e: CancellationException) {
@@ -555,11 +572,11 @@ class GeminiNanoSummarizer(private val context: Context) {
             }
         }
 
-        val bullets = parseBullets(accumulated.toString())
-        return if (bullets.isEmpty()) {
+        val sentences = parseSentences(accumulated.toString())
+        return if (sentences.isEmpty()) {
             TierOutcome.Fallback("empty result")
         } else {
-            TierOutcome.Success(bullets)
+            TierOutcome.Success(sentences)
         }
     }
 
@@ -574,57 +591,134 @@ class GeminiNanoSummarizer(private val context: Context) {
         }.getOrDefault(MAX_PROMPT_CHARS)
     }
 
+    private suspend fun warmEdgeModel() {
+        if (cachedEdgeModel != null) {
+            runCatching { cachedEdgeModel?.prepareInferenceEngine() }
+            return
+        }
+        var model: EdgeGenerativeModel? = null
+        try {
+            val config = edgeGenerationConfig {
+                context = this@GeminiNanoSummarizer.context.applicationContext
+                temperature = 0f
+                topK = 1
+                maxOutputTokens = MAX_OUTPUT_TOKENS
+            }
+            model = EdgeGenerativeModel(generationConfig = config)
+            model.prepareInferenceEngine()
+            cachedEdgeModel = model
+            model = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Best-effort warmup only.
+        } finally {
+            runCatching { model?.close() }
+        }
+    }
+
     private suspend fun tryAiEdgeAicore(
         cleanText: String,
         emitState: (SummaryState) -> Unit,
     ): TierOutcome = withContext(Dispatchers.IO) {
-        var model: EdgeGenerativeModel? = null
+        var ownsModel = false
+        var model: EdgeGenerativeModel? = cachedEdgeModel
         try {
-            var totalBytes = 0L
-            val downloadConfig = EdgeDownloadConfig(object : EdgeDownloadCallback {
-                override fun onDownloadStarted(bytesToDownload: Long) {
-                    totalBytes = bytesToDownload
-                    emitState(SummaryState.Downloading(if (totalBytes > 0L) 0 else null))
+            if (model == null) {
+                var totalBytes = 0L
+                val downloadConfig = EdgeDownloadConfig(object : EdgeDownloadCallback {
+                    override fun onDownloadStarted(bytesToDownload: Long) {
+                        totalBytes = bytesToDownload
+                        emitState(SummaryState.Downloading(if (totalBytes > 0L) 0 else null))
+                    }
+
+                    override fun onDownloadProgress(totalBytesDownloaded: Long) {
+                        val pct = if (totalBytes > 0L) {
+                            ((totalBytesDownloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                        } else null
+                        emitState(SummaryState.Downloading(pct))
+                    }
+
+                    override fun onDownloadCompleted() = Unit
+
+                    override fun onDownloadFailed(failureStatus: String, e: EdgeGenAiException) = Unit
+                })
+
+                val config = edgeGenerationConfig {
+                    context = this@GeminiNanoSummarizer.context.applicationContext
+                    temperature = 0f
+                    topK = 1
+                    maxOutputTokens = MAX_OUTPUT_TOKENS
                 }
 
-                override fun onDownloadProgress(totalBytesDownloaded: Long) {
-                    val pct = if (totalBytes > 0L) {
-                        ((totalBytesDownloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                    } else null
-                    emitState(SummaryState.Downloading(pct))
-                }
-
-                override fun onDownloadCompleted() = Unit
-
-                override fun onDownloadFailed(failureStatus: String, e: EdgeGenAiException) = Unit
-            })
-
-            val config = edgeGenerationConfig {
-                context = this@GeminiNanoSummarizer.context.applicationContext
-                temperature = 0.2f
-                topK = 16
-                maxOutputTokens = MAX_OUTPUT_TOKENS
+                model = EdgeGenerativeModel(
+                    generationConfig = config,
+                    downloadConfig = downloadConfig,
+                )
+                ownsModel = true
+                model.prepareInferenceEngine()
             }
 
-            model = EdgeGenerativeModel(
-                generationConfig = config,
-                downloadConfig = downloadConfig,
-            )
-
-            model.prepareInferenceEngine()
             emitState(SummaryState.Summarizing)
-
             val prompt = buildSummaryPrompt(cleanText, MAX_EDGE_CHARS)
-            val response = model.generateContent(prompt)
-            val bullets = parseBullets(response.text.orEmpty())
-            if (bullets.isEmpty()) {
+            val accumulated = StringBuilder()
+            var streamProducedText = false
+            try {
+                model.generateContentStream(prompt).collect { response ->
+                    val chunk = response.text.orEmpty()
+                    if (chunk.isEmpty()) return@collect
+                    streamProducedText = true
+                    val current = accumulated.toString()
+                    if (current.length >= 8 && chunk.startsWith(current)) {
+                        accumulated.setLength(0)
+                        accumulated.append(chunk)
+                    } else {
+                        accumulated.append(chunk)
+                    }
+                    val partialSentences = parseSentences(accumulated.toString())
+                    if (partialSentences.isNotEmpty()) {
+                        emitState(SummaryState.Streaming(partialSentences))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: EdgeGenAiException) {
+                if (e.message.orEmpty().contains("busy", ignoreCase = true)) {
+                    return@withContext TierOutcome.Busy
+                }
+                if (!streamProducedText) {
+                    val response = model.generateContent(prompt)
+                    accumulated.setLength(0)
+                    accumulated.append(response.text.orEmpty())
+                }
+            } catch (_: Throwable) {
+                if (!streamProducedText) {
+                    val response = model.generateContent(prompt)
+                    accumulated.setLength(0)
+                    accumulated.append(response.text.orEmpty())
+                }
+            }
+
+            val sentences = parseSentences(accumulated.toString())
+            if (sentences.isEmpty()) {
+                if (!ownsModel) {
+                    cachedEdgeModel = null
+                    runCatching { model.close() }
+                }
                 TierOutcome.Fallback("empty result")
             } else {
-                TierOutcome.Success(bullets)
+                // Keep the warm model alive for fast subsequent summaries.
+                cachedEdgeModel = model
+                ownsModel = false
+                TierOutcome.Success(sentences)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: EdgeGenAiException) {
+            if (!ownsModel) {
+                cachedEdgeModel = null
+                runCatching { model?.close() }
+            }
             val msg = e.message.orEmpty()
             if (msg.contains("busy", ignoreCase = true)) {
                 TierOutcome.Busy
@@ -632,9 +726,15 @@ class GeminiNanoSummarizer(private val context: Context) {
                 TierOutcome.Fallback("errorCode=${e.errorCode} ${msg.take(180)}".trim())
             }
         } catch (e: Throwable) {
+            if (!ownsModel) {
+                cachedEdgeModel = null
+                runCatching { model?.close() }
+            }
             TierOutcome.Fallback(e.javaClass.simpleName)
         } finally {
-            runCatching { model?.close() }
+            if (ownsModel) {
+                runCatching { model?.close() }
+            }
         }
     }
 
@@ -678,7 +778,7 @@ class GeminiNanoSummarizer(private val context: Context) {
 
     private fun buildSummaryPrompt(cleanText: String, maxChars: Int): String {
         val truncated = truncateForPrompt(cleanText, maxChars)
-        return "Summarize in 3 short bullet points starting with '- ':\n\n$truncated"
+        return "Summarize in exactly 2 short, clear sentences. Plain text only, no bullets:\n\n$truncated"
     }
 
     private fun buildInputText(title: String, body: String): String {
@@ -693,8 +793,8 @@ class GeminiNanoSummarizer(private val context: Context) {
         }
     }
 
-    private fun parseBullets(rawSummary: String): List<String> {
-        return rawSummary
+    private fun parseSentences(rawSummary: String): List<String> {
+        val cleaned = rawSummary
             .lineSequence()
             .map { line ->
                 line.trim()
@@ -702,11 +802,48 @@ class GeminiNanoSummarizer(private val context: Context) {
                     .removePrefix("-")
                     .removePrefix("*")
                     .replace(Regex("""^\d+[.)]\s*"""), "")
+                    .replace("**", "")
                     .trim()
             }
-            .filter { it.isNotBlank() }
-            .take(5)
+            .filter { line ->
+                line.isNotBlank() &&
+                    !line.startsWith("here is a", ignoreCase = true) &&
+                    !line.startsWith("here's a", ignoreCase = true) &&
+                    !line.equals("summary:", ignoreCase = true)
+            }
             .toList()
+        if (cleaned.isEmpty()) return emptyList()
+
+        // If the model emitted multiple lines (e.g. TWO_BULLETS), keep up to 2 crisp sentences.
+        if (cleaned.size >= 2) {
+            return cleaned.take(2).map(::ensureTrailingPeriod)
+        }
+
+        // Otherwise split a single paragraph into sentences and take at most 2.
+        val iterator = java.text.BreakIterator.getSentenceInstance(java.util.Locale.US)
+        val single = cleaned.first()
+        iterator.setText(single)
+        val sentences = mutableListOf<String>()
+        var start = iterator.first()
+        var end = iterator.next()
+        while (end != java.text.BreakIterator.DONE && sentences.size < 2) {
+            val part = single.substring(start, end).trim()
+            if (part.isNotEmpty()) {
+                sentences += part
+            }
+            start = end
+            end = iterator.next()
+        }
+        return if (sentences.isNotEmpty()) sentences else listOf(single)
+    }
+
+    private fun ensureTrailingPeriod(sentence: String): String {
+        val last = sentence.lastOrNull() ?: return sentence
+        return if (last == '.' || last == '!' || last == '?' || last == '"' || last == '”') {
+            sentence
+        } else {
+            "$sentence."
+        }
     }
 
     companion object {
@@ -720,8 +857,9 @@ class GeminiNanoSummarizer(private val context: Context) {
         private const val BACKEND_AICORE_EDGE = "aicore-edge"
 
         private const val MIN_INPUT_CHARS = 80
-        private const val MAX_PROMPT_CHARS = 3_500
-        private const val MAX_EDGE_CHARS = 3_500
-        private const val MAX_OUTPUT_TOKENS = 160
+        private const val CONDENSED_MAX_SENTENCES = 7
+        private const val MAX_PROMPT_CHARS = 1_800
+        private const val MAX_EDGE_CHARS = 1_800
+        private const val MAX_OUTPUT_TOKENS = 96
     }
 }

@@ -134,13 +134,26 @@ fun FeedScreen(
         }
     }
 
-    // Mark articles as read once they scroll completely above the viewport top.
+    // Track whether the user has actually scrolled away from the top so automatic list loads
+    // or newly prepended articles keep the viewport fixed to the top without jumping.
     val currentArticles by rememberUpdatedState(uiState.articles)
+    val currentIsRefreshing by rememberUpdatedState(uiState.isRefreshing)
+    var userScrolledAwayFromTop by remember { mutableStateOf(false) }
+
     LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex }
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress,
+            )
+        }
             .distinctUntilChanged()
-            .collect { firstVisible ->
-                if (firstVisible <= 0) return@collect
+            .collect { (firstVisible, scrollOffset, isScrolling) ->
+                if (!isScrolling) return@collect
+                userScrolledAwayFromTop = firstVisible > 0 || scrollOffset > 0
+                if (currentIsRefreshing || firstVisible <= 0) return@collect
+
                 val list = currentArticles
                 val endIndex = minOf(firstVisible, list.size)
                 for (index in 0 until endIndex) {
@@ -150,6 +163,23 @@ fun FeedScreen(
                     }
                 }
             }
+    }
+
+    val firstArticleId = uiState.articles.firstOrNull()?.id
+    var previousFirstArticleId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(firstArticleId, uiState.isRefreshing) {
+        if (firstArticleId == null) {
+            userScrolledAwayFromTop = false
+            previousFirstArticleId = null
+            return@LaunchedEffect
+        }
+        val isInitialPopulation = previousFirstArticleId == null
+        val topItemChanged = previousFirstArticleId != firstArticleId
+        if (isInitialPopulation || (topItemChanged && !userScrolledAwayFromTop)) {
+            listState.scrollToItem(0, 0)
+            userScrolledAwayFromTop = false
+        }
+        previousFirstArticleId = firstArticleId
     }
 
     LaunchedEffect(uiState.syncError) {
@@ -176,7 +206,10 @@ fun FeedScreen(
         Box(modifier = Modifier.fillMaxSize()) {
             PullToRefreshBox(
                 isRefreshing = uiState.isRefreshing,
-                onRefresh = { viewModel.refresh(clearSessionRead = true) },
+                onRefresh = {
+                    userScrolledAwayFromTop = false
+                    viewModel.refresh(clearSessionRead = true)
+                },
                 state = pullState,
                 modifier = Modifier
                     .fillMaxSize()
@@ -184,6 +217,19 @@ fun FeedScreen(
                 indicator = {},
             ) {
                 when {
+                    !uiState.hasLoadedInitialState || (uiState.articles.isEmpty() && uiState.isRefreshing) -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = headerHeightDp, bottom = navBarBottom),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.testTag("feed_initial_loading"),
+                            )
+                        }
+                    }
+
                     uiState.hasLoadedInitialState && uiState.articles.isEmpty() && !uiState.isConfigured -> {
                         EmptyFeedState(
                             title = stringResource(R.string.feed_empty_unconfigured_title),
@@ -259,13 +305,15 @@ fun FeedScreen(
                                 }
 
                                 // One full viewport of trailing space so even the last article can scroll past the top to be marked read.
-                                item(key = "feed_end_spacer") {
-                                    Spacer(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(trailingSpacerHeight)
-                                            .testTag("feed_end_spacer"),
-                                    )
+                                if (uiState.articles.isNotEmpty()) {
+                                    item(key = "feed_end_spacer") {
+                                        Spacer(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(trailingSpacerHeight)
+                                                .testTag("feed_end_spacer"),
+                                        )
+                                    }
                                 }
                             }
                         }

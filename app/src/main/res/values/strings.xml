@@ -108,6 +108,7 @@
     <string name="reader_tts_unavailable">Text-to-speech is not available on this device.</string>
     <string name="reader_tts_error">Couldn\'t read article aloud.</string>
     <string name="reader_no_content">Full text couldn\'t be extracted from this article.</string>
-    <string name="reader_summary_badge">On-device Gemini Nano</string>
-    <string name="reader_summary_badge_quick">Quick summary</string>
+    <string name="reader_summary_badge">on-device Gemini Nano</string>
+    <string name="reader_summary_badge_quick">extractive summarization</string>
+    <string name="reader_summary_footer_by">Summarized by %1$s</string>
 </resources>

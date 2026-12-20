@@ -8,7 +8,7 @@ import org.junit.Test
 class ExtractiveSummarizerTest {
 
     @Test
-    fun `picks three relevant sentences in original article order`() {
+    fun `picks two relevant sentences in original article order`() {
         val title = "Solar battery storage costs drop sharply"
         val body = """
             Solar battery storage costs fell nearly thirty percent this year across major utility grids.
@@ -19,10 +19,26 @@ class ExtractiveSummarizerTest {
             Subscribe to our newsletter for more weekly updates.
         """.trimIndent()
 
-        val bullets = ExtractiveSummarizer.summarize(title, body)
-        assertEquals(3, bullets.size)
-        assertTrue(bullets.none { it.contains("newsletter", ignoreCase = true) })
-        assertTrue(bullets.first().contains("Solar battery storage costs fell", ignoreCase = true))
+        val sentences = ExtractiveSummarizer.summarize(title, body)
+        assertEquals(2, sentences.size)
+        assertTrue(sentences.none { it.contains("newsletter", ignoreCase = true) })
+        assertTrue(sentences.first().contains("Solar battery storage costs fell", ignoreCase = true))
+    }
+
+    @Test
+    fun `condenseForPrompt trims long articles within character budget`() {
+        val title = "Battery costs keep dropping"
+        val body = (1..25).joinToString(" ") { idx ->
+            "Battery plant number $idx expanded grid storage capacity significantly this quarter across regional networks."
+        }
+        val condensed = ExtractiveSummarizer.condenseForPrompt(
+            articleTitle = title,
+            articleText = body,
+            maxSentences = 5,
+            maxChars = 600,
+        )
+        assertTrue(condensed.length <= 600)
+        assertTrue(condensed.contains("Battery plant"))
     }
 
     @Test

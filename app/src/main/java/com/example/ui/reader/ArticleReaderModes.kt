@@ -358,41 +358,6 @@ internal fun SummaryPageContent(
                     .widthIn(max = 640.dp)
                     .fillMaxWidth(),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.reader_summary_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                val badgeRes = if (summaryState is SummaryState.Ready && summaryState.isExtractiveFallback) {
-                    R.string.reader_summary_badge_quick
-                } else {
-                    R.string.reader_summary_badge
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                ) {
-                    Text(
-                        text = stringResource(badgeRes),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.height(22.dp))
-
                 when {
                     uiState.isLoading ||
                         summaryState is SummaryState.Idle ||
@@ -432,13 +397,13 @@ internal fun SummaryPageContent(
                     }
 
                     summaryState is SummaryState.Streaming -> {
-                        SummaryBulletList(bullets = summaryState.bullets)
-                        Spacer(modifier = Modifier.height(16.dp))
+                        SummaryParagraph(sentences = summaryState.bullets)
+                        Spacer(modifier = Modifier.height(14.dp))
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
 
                     summaryState is SummaryState.Ready -> {
-                        SummaryBulletList(bullets = summaryState.bullets)
+                        SummaryParagraph(sentences = summaryState.bullets)
                     }
 
                     summaryState is SummaryState.Unavailable -> {
@@ -470,38 +435,70 @@ internal fun SummaryPageContent(
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                val methodRes = if (summaryState is SummaryState.Ready && summaryState.isExtractiveFallback) {
+                    R.string.reader_summary_badge_quick
+                } else {
+                    R.string.reader_summary_badge
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reader_summary_footer"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.reader_summary_footer_by,
+                            stringResource(methodRes),
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SummaryBulletList(bullets: List<String>) {
-    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        bullets.forEach { bullet ->
-            Row(
-                verticalAlignment = Alignment.Top,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "•",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(end = 14.dp, top = 1.dp),
-                )
-                Text(
-                    text = bullet,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 18.sp,
-                        lineHeight = 30.sp,
-                    ),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.weight(1f),
-                )
+private fun SummaryParagraph(sentences: List<String>) {
+    val paragraph = remember(sentences) { formatSummaryParagraph(sentences) }
+    Text(
+        text = paragraph,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontSize = 19.sp,
+            lineHeight = 32.sp,
+        ),
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+private fun formatSummaryParagraph(sentences: List<String>): String {
+    return sentences
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .take(2)
+        .joinToString(" ") { sentence ->
+            val last = sentence.lastOrNull()
+            if (last == '.' || last == '!' || last == '?' || last == '"' || last == '”') {
+                sentence
+            } else {
+                "$sentence."
             }
         }
-    }
 }
 
 /**

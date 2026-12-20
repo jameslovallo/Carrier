@@ -13,7 +13,7 @@ object ExtractiveSummarizer {
     fun summarize(
         articleTitle: String,
         articleText: String,
-        maxBullets: Int = 3,
+        maxBullets: Int = 2,
     ): List<String> {
         val cleanedBody = articleText
             .replace(MULTI_WHITESPACE_REGEX, " ")
@@ -100,6 +100,38 @@ object ExtractiveSummarizer {
         return selected
             .sortedBy { it.index }
             .map { it.text }
+    }
+
+    /**
+     * Condenses a full article down to its highest-signal sentences within [maxChars] so on-device
+     * Gemini Nano prefill stays fast while still seeing key points from across the whole article.
+     */
+    fun condenseForPrompt(
+        articleTitle: String,
+        articleText: String,
+        maxSentences: Int = 7,
+        maxChars: Int = 1_800,
+    ): String {
+        val cleanedBody = articleText
+            .replace(MULTI_WHITESPACE_REGEX, " ")
+            .trim()
+        if (cleanedBody.length <= maxChars) return cleanedBody
+
+        val selected = summarize(
+            articleTitle = articleTitle,
+            articleText = cleanedBody,
+            maxBullets = maxSentences,
+        )
+        val joined = if (selected.size >= 2) {
+            selected.joinToString(" ")
+        } else {
+            cleanedBody
+        }
+        return if (joined.length > maxChars) {
+            joined.substring(0, maxChars).substringBeforeLast(' ')
+        } else {
+            joined
+        }
     }
 
     private fun splitSentences(text: String): List<String> {
