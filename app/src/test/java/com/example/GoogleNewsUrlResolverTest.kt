@@ -49,6 +49,17 @@ class GoogleNewsUrlResolverTest {
     }
 
     @Test
+    fun `extractBatchExecuteParams extracts attributes located past 600KB`() {
+        val padding = "x".repeat(650 * 1024)
+        val html = "<html><body>$padding<div data-n-a-ts=\"1797802443\" data-n-a-sg=\"SIG_END\"></div></body></html>"
+
+        val params = GoogleNewsUrlResolver.extractBatchExecuteParams(html, "FALLBACK_END_ID")
+        assertEquals("FALLBACK_END_ID", params?.articleId)
+        assertEquals("1797802443", params?.timestamp)
+        assertEquals("SIG_END", params?.signature)
+    }
+
+    @Test
     fun `buildBatchExecutePayload emits Fbv4je garturlreq JSON structure`() {
         val payload = GoogleNewsUrlResolver.buildBatchExecutePayload(
             GoogleNewsUrlResolver.BatchExecuteParams(

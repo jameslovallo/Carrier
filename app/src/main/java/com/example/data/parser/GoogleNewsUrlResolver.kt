@@ -45,8 +45,8 @@ class GoogleNewsUrlResolver(
 
     private fun resolveViaBatchExecute(articleId: String): String? {
         val candidatePages = listOf(
-            "https://news.google.com/articles/$articleId",
             "https://news.google.com/rss/articles/$articleId",
+            "https://news.google.com/articles/$articleId",
         )
 
         var params: BatchExecuteParams? = null
@@ -137,8 +137,13 @@ class GoogleNewsUrlResolver(
     companion object {
         private const val BATCH_EXECUTE_URL =
             "https://news.google.com/_/DotsSplashUi/data/batchexecute?rpcids=Fbv4je"
-        private const val MAX_WRAPPER_HTML_BYTES = 512L * 1024L
+        // Google News wrapper HTML is ~600 KB (/rss/articles/) to ~1.1 MB (/articles/),
+        // and data-n-a-sg / data-n-a-ts appear near the very end of the document.
+        private const val MAX_WRAPPER_HTML_BYTES = 4L * 1024L * 1024L
         private const val MAX_CACHE_ENTRIES = 500
+        private val ATTR_SIGNATURE_REGEX = Regex("""data-n-a-sg\s*=\s*["']([^"']+)["']""")
+        private val ATTR_TIMESTAMP_REGEX = Regex("""data-n-a-ts\s*=\s*["']([^"']+)["']""")
+        private val ATTR_ARTICLE_ID_REGEX = Regex("""data-n-a-id\s*=\s*["']([^"']+)["']""")
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         private const val CONSENT_COOKIE =
@@ -167,6 +172,19 @@ class GoogleNewsUrlResolver(
             fallbackArticleId: String,
         ): BatchExecuteParams? {
             if (html.isBlank()) return null
+
+            val fastSignature = ATTR_SIGNATURE_REGEX.find(html)?.groupValues?.getOrNull(1)?.trim()
+            val fastTimestamp = ATTR_TIMESTAMP_REGEX.find(html)?.groupValues?.getOrNull(1)?.trim()
+            if (!fastSignature.isNullOrEmpty() && !fastTimestamp.isNullOrEmpty()) {
+                val fastId = ATTR_ARTICLE_ID_REGEX.find(html)?.groupValues?.getOrNull(1)?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: fallbackArticleId
+                return BatchExecuteParams(
+                    articleId = fastId,
+                    timestamp = fastTimestamp,
+                    signature = fastSignature,
+                )
+            }
+
             val doc = Jsoup.parse(html)
             val element = doc.selectFirst("[data-n-a-sg][data-n-a-ts]") ?: return null
             val signature = element.attr("data-n-a-sg").trim().takeIf { it.isNotEmpty() } ?: return null

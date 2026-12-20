@@ -572,7 +572,7 @@ class ArticleContentParser(
     }
 
     companion object {
-        const val PARSER_VERSION = 4
+        const val PARSER_VERSION = 5
 
         private const val MAX_HTML_BYTES = 5 * 1024 * 1024 // 5 MB cap
         private const val MAX_HEAD_BYTES = 256L * 1024L // 256 KB head scan target
