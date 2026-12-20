@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import com.example.data.parser.ArticleContentParser
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -589,41 +590,24 @@ class FreshRssClient(
 
     private fun GReaderItem.extractBestImageUrl(html: String, baseUrl: String): String? {
         // 1. Visual URL (provided by FreshRSS for some feeds)
-        visual?.url?.takeIf { isSafeWebUrl(it) }?.let { return it }
+        visual?.url
+            ?.let { ArticleContentParser.resolveCandidateUrl(it, baseUrl) }
+            ?.takeIf { ArticleContentParser.isCandidateContentImage(it) }
+            ?.let { return it }
 
         // 2. Image enclosure
         enclosure.firstOrNull { enc ->
-            val href = enc.href ?: return@firstOrNull false
+            val resolved = ArticleContentParser.resolveCandidateUrl(enc.href, baseUrl) ?: return@firstOrNull false
             val isImageType = enc.type?.startsWith("image/") == true
-            val isImageExt = href.substringBefore('?').lowercase().let { path ->
+            val isImageExt = resolved.substringBefore('?').lowercase().let { path ->
                 path.endsWith(".jpg") || path.endsWith(".jpeg") ||
                     path.endsWith(".png") || path.endsWith(".webp") || path.endsWith(".avif")
             }
-            (isImageType || isImageExt) && isSafeWebUrl(href)
-        }?.href?.let { return it }
+            (isImageType || isImageExt) && ArticleContentParser.isCandidateContentImage(resolved)
+        }?.href?.let { return ArticleContentParser.resolveCandidateUrl(it, baseUrl) }
 
-        // 3. First non-tracking <img> inside the feed HTML
-        if (html.isNotBlank()) {
-            val doc = Jsoup.parse(html, baseUrl)
-            for (img in doc.select("img")) {
-                val src = img.absUrl("src")
-                    .ifBlank { img.absUrl("data-src") }
-                    .ifBlank { img.attr("src") }
-                    .trim()
-                if (!isSafeWebUrl(src)) continue
-                val width = img.attr("width").toIntOrNull()
-                val height = img.attr("height").toIntOrNull()
-                if ((width != null && width in 1..40) || (height != null && height in 1..40)) {
-                    continue
-                }
-                val lower = src.lowercase()
-                if (lower.contains("pixel") || lower.contains("tracking") || lower.contains("beacon") || lower.endsWith(".svg")) {
-                    continue
-                }
-                return src
-            }
-        }
-        return null
+        // 3. Meta tags, JSON-LD, <picture>/<source srcset>, and lazy-loaded <img> inside feed HTML
+        return ArticleContentParser.extractHeroImageFromHtml(html, baseUrl)
     }
 
     companion object {

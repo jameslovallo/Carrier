@@ -10,14 +10,19 @@ import com.example.data.remote.FreshRssAuthException
 import com.example.data.remote.FreshRssClient
 import com.example.data.remote.RemoteSubscription
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface SyncResult {
     data object Success : SyncResult
@@ -39,6 +44,8 @@ class ArticleRepository(
     private val contentParser: ArticleContentParser,
 ) {
     private val syncMutex = Mutex()
+    private val enrichSemaphore = Semaphore(4)
+    private val attemptedImageLookupIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val _sessionKeepIds = MutableStateFlow<Set<String>>(emptySet())
 
     // Keeps articles marked read during the current session (by scrolling past or opening them)
@@ -90,6 +97,7 @@ class ArticleRepository(
                 (previous.serverUrl != normalizedUrl || previous.username != username.trim())
             ) {
                 clearSessionKeepIds()
+                attemptedImageLookupIds.clear()
                 articleDao.deleteAll()
             }
             credentialStore.saveCredentials(
@@ -110,6 +118,7 @@ class ArticleRepository(
 
     suspend fun logout() {
         clearSessionKeepIds()
+        attemptedImageLookupIds.clear()
         credentialStore.clearCredentials()
         articleDao.deleteAll()
     }
@@ -183,7 +192,7 @@ class ArticleRepository(
                         id = remote.id,
                         title = remote.title,
                         url = remote.url,
-                        imageUrl = remote.imageUrl ?: existing.imageUrl,
+                        imageUrl = remote.imageUrl?.takeIf { it.isNotBlank() } ?: existing.imageUrl?.takeIf { it.isNotBlank() },
                         publisher = remote.publisher,
                         publishedAtMillis = remote.publishedAtMillis,
                         rawContentHtml = remote.rawContentHtml.ifBlank { existing.rawContentHtml },
@@ -288,11 +297,18 @@ class ArticleRepository(
 
         val cached = contentParser.deserializeCached(article.parsedContentJson)
         if (cached != null && !article.parsedPlainText.isNullOrBlank()) {
+            val heroImageUrl = cached.second ?: article.imageUrl
+            val updatedArticle = if (article.imageUrl.isNullOrBlank() && !heroImageUrl.isNullOrBlank()) {
+                articleDao.updateImageUrl(article.id, heroImageUrl)
+                article.copy(imageUrl = heroImageUrl)
+            } else {
+                article
+            }
             return LoadedArticleContent(
-                article = article,
+                article = updatedArticle,
                 blocks = cached.first,
                 plainText = article.parsedPlainText,
-                heroImageUrl = cached.second ?: article.imageUrl,
+                heroImageUrl = heroImageUrl,
             )
         }
 
@@ -302,19 +318,61 @@ class ArticleRepository(
             fallbackHtml = article.rawContentHtml,
             existingHeroImageUrl = article.imageUrl,
         )
+        val bestHero = parsed.heroImageUrl ?: article.imageUrl
+        val updatedArticle = if (article.imageUrl.isNullOrBlank() && !bestHero.isNullOrBlank()) {
+            articleDao.updateImageUrl(article.id, bestHero)
+            article.copy(imageUrl = bestHero)
+        } else {
+            article
+        }
         if (parsed.blocks.isNotEmpty()) {
             articleDao.saveParsedContent(
                 id = article.id,
-                json = contentParser.serializeCached(parsed.blocks, parsed.heroImageUrl),
+                json = contentParser.serializeCached(parsed.blocks, bestHero),
                 plainText = parsed.plainText,
             )
         }
         return LoadedArticleContent(
-            article = article,
+            article = updatedArticle,
             blocks = parsed.blocks,
             plainText = parsed.plainText,
-            heroImageUrl = parsed.heroImageUrl,
+            heroImageUrl = bestHero,
         )
+    }
+
+    /**
+     * Backfills missing article thumbnail URLs by first re-scanning stored feed HTML (no network)
+     * and then fetching only the article `<head>` metadata with bounded concurrency.
+     */
+    suspend fun enrichMissingImages(limit: Int = 30) {
+        val candidates = articleDao.getArticlesMissingImages(limit)
+            .filter { attemptedImageLookupIds.add(it.id) }
+        if (candidates.isEmpty()) return
+
+        coroutineScope {
+            for (article in candidates) {
+                launch {
+                    try {
+                        val fromFeedHtml = ArticleContentParser.extractHeroImageFromHtml(
+                            html = article.rawContentHtml,
+                            baseUrl = article.url,
+                        )
+                        val resolvedImage = fromFeedHtml
+                            ?: enrichSemaphore.withPermit {
+                                contentParser.fetchHeroImageUrl(article.url)
+                            }
+                        if (!resolvedImage.isNullOrBlank()) {
+                            articleDao.updateImageUrl(article.id, resolvedImage)
+                        }
+                    } catch (e: CancellationException) {
+                        attemptedImageLookupIds.remove(article.id)
+                        throw e
+                    } catch (_: Exception) {
+                        // Best-effort enrichment; article reader will still retry on open.
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun pushPendingChanges(

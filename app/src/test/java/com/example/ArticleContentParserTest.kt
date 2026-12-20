@@ -87,6 +87,58 @@ class ArticleContentParserTest {
         assertFalse(restored?.first?.first()?.text.isNullOrBlank())
     }
 
+    @Test
+    fun `extractHeroImageFromHtml finds JSON-LD, picture srcset, lazy attributes, and relative URLs`() {
+        val jsonLdHtml = """
+            <html>
+              <head>
+                <script type="application/ld+json">
+                  {"@context":"https://schema.org","@type":"NewsArticle","image":[{"url":"https:\/\/i.guim.co.uk\/img\/media\/abc\/master\/2000.jpg?width=1200\u0026s=xyz"}]}
+                </script>
+              </head>
+              <body><p>Body without images</p></body>
+            </html>
+        """.trimIndent()
+        assertEquals(
+            "https://i.guim.co.uk/img/media/abc/master/2000.jpg?width=1200&s=xyz",
+            ArticleContentParser.extractHeroImageFromHtml(jsonLdHtml, "https://www.theguardian.com/film/test"),
+        )
+
+        val pictureHtml = """
+            <picture>
+              <source data-srcset="/img/small.jpg 400w, /img/large.jpg 1200w" />
+              <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" />
+            </picture>
+        """.trimIndent()
+        assertEquals(
+            "https://example.com/img/large.jpg",
+            ArticleContentParser.extractHeroImageFromHtml(pictureHtml, "https://example.com/post/1"),
+        )
+
+        val lazyImgHtml = """
+            <div>
+              <img width="32" height="32" src="//cdn.example.com/tiny.png" />
+              <img data-lazy-src="//cdn.example.com/hero.webp" />
+            </div>
+        """.trimIndent()
+        assertEquals(
+            "https://cdn.example.com/hero.webp",
+            ArticleContentParser.extractHeroImageFromHtml(lazyImgHtml, "https://example.com/post/2"),
+        )
+
+        val linkMetaHtml = """
+            <html>
+              <head>
+                <link rel="image_src" href="/assets/share-card.jpg" />
+              </head>
+            </html>
+        """.trimIndent()
+        assertEquals(
+            "https://example.com/assets/share-card.jpg",
+            ArticleContentParser.extractHeroImageFromHtml(linkMetaHtml, "https://example.com/post/3"),
+        )
+    }
+
     private fun String.noneLineContains(needle: String): Boolean {
         return !this.contains(needle, ignoreCase = true)
     }

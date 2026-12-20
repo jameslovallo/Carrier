@@ -48,6 +48,17 @@ interface ArticleDao {
     @Query("SELECT * FROM articles WHERE pendingReadSync = 1 OR pendingSaveSync = 1")
     suspend fun getPendingSyncArticles(): List<ArticleEntity>
 
+    @Query(
+        """
+        SELECT * FROM articles
+        WHERE (imageUrl IS NULL OR imageUrl = '')
+          AND (url != '' OR rawContentHtml != '')
+        ORDER BY publishedAtMillis DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getArticlesMissingImages(limit: Int = 30): List<ArticleEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertArticles(articles: List<ArticleEntity>)
 
@@ -62,6 +73,13 @@ interface ArticleDao {
 
     @Query("UPDATE articles SET pendingSaveSync = 0 WHERE id = :id")
     suspend fun clearPendingSaveSync(id: String)
+
+    @Query("UPDATE articles SET imageUrl = :imageUrl, updatedAtMillis = :now WHERE id = :id AND (imageUrl IS NULL OR imageUrl = '')")
+    suspend fun updateImageUrl(
+        id: String,
+        imageUrl: String,
+        now: Long = System.currentTimeMillis(),
+    )
 
     @Query("UPDATE articles SET parsedContentJson = :json, parsedPlainText = :plainText, updatedAtMillis = :now WHERE id = :id")
     suspend fun saveParsedContent(

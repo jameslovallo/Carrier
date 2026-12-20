@@ -58,6 +58,9 @@ class FeedViewModel(
     )
 
     init {
+        viewModelScope.launch {
+            repository.enrichMissingImages()
+        }
         refresh(clearSessionRead = false)
     }
 
@@ -75,7 +78,11 @@ class FeedViewModel(
             isRefreshing.value = true
             syncError.value = null
             when (val result = repository.syncArticles()) {
-                SyncResult.Success, SyncResult.NotConfigured -> syncError.value = null
+                SyncResult.Success -> {
+                    syncError.value = null
+                    viewModelScope.launch { repository.enrichMissingImages() }
+                }
+                SyncResult.NotConfigured -> syncError.value = null
                 is SyncResult.Error -> syncError.value = result.message
             }
             isRefreshing.value = false
