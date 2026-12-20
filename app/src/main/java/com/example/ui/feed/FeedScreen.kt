@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -119,7 +120,7 @@ fun FeedScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    var headerHeightPx by remember { mutableIntStateOf(0) }
+    var headerHeightPx by rememberSaveable { mutableIntStateOf(0) }
     val headerHeightDp = with(density) { headerHeightPx.toDp() }.coerceAtLeast(statusBarTop + 76.dp)
 
     // Dynamically compute the header title from the topmost visible article.
@@ -138,7 +139,7 @@ fun FeedScreen(
     // or newly prepended articles keep the viewport fixed to the top without jumping.
     val currentArticles by rememberUpdatedState(uiState.articles)
     val currentIsRefreshing by rememberUpdatedState(uiState.isRefreshing)
-    var userScrolledAwayFromTop by remember { mutableStateOf(false) }
+    var userScrolledAwayFromTop by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(listState) {
         snapshotFlow {
@@ -166,7 +167,7 @@ fun FeedScreen(
     }
 
     val firstArticleId = uiState.articles.firstOrNull()?.id
-    var previousFirstArticleId by remember { mutableStateOf<String?>(null) }
+    var previousFirstArticleId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(firstArticleId, uiState.isRefreshing) {
         if (firstArticleId == null) {
             userScrolledAwayFromTop = false
@@ -175,9 +176,14 @@ fun FeedScreen(
         }
         val isInitialPopulation = previousFirstArticleId == null
         val topItemChanged = previousFirstArticleId != firstArticleId
-        if (isInitialPopulation || (topItemChanged && !userScrolledAwayFromTop)) {
-            listState.scrollToItem(0, 0)
-            userScrolledAwayFromTop = false
+        val isAlreadyScrolled = userScrolledAwayFromTop ||
+            listState.firstVisibleItemIndex > 0 ||
+            listState.firstVisibleItemScrollOffset > 0
+        if (isInitialPopulation || topItemChanged) {
+            if (!isAlreadyScrolled) {
+                listState.scrollToItem(0, 0)
+                userScrolledAwayFromTop = false
+            }
         }
         previousFirstArticleId = firstArticleId
     }
@@ -698,6 +704,7 @@ private fun ArticleCardContent(
             cornerRadius = 16.dp,
             aspectRatio = 16f / 10f,
             bottomSpacing = 14.dp,
+            animateIn = false,
         )
 
         Text(
