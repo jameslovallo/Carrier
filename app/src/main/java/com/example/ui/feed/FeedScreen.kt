@@ -46,8 +46,6 @@ import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,11 +85,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.ArticleEntity
@@ -339,28 +339,42 @@ fun FeedScreen(
                             .testTag("saved_folder_button")
                             .semantics { contentDescription = savedContentDescription },
                     ) {
-                        BadgedBox(
-                            badge = {
-                                if (savedCount > 0) {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.testTag("saved_folder_badge"),
-                                    ) {
-                                        Text(
-                                            text = if (savedCount > 99) "99+" else savedCount.toString(),
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            },
+                        val iconTint = MaterialTheme.colorScheme.onSurfaceVariant
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(28.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Folder,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(24.dp),
+                                tint = iconTint,
+                                modifier = Modifier.fillMaxSize(),
                             )
+                            if (savedCount > 0) {
+                                val badgeText = if (savedCount > 99) "99+" else savedCount.toString()
+                                val badgeFontSize = when {
+                                    savedCount > 99 -> 7.5.sp
+                                    savedCount >= 10 -> 9.sp
+                                    else -> 10.5.sp
+                                }
+                                Text(
+                                    text = badgeText,
+                                    color = iconTint,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = badgeFontSize,
+                                        lineHeight = badgeFontSize,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = if (savedCount >= 10) (-0.3).sp else 0.sp,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .offset(y = 1.5.dp)
+                                        .testTag("saved_folder_badge"),
+                                )
+                            }
                         }
                     }
 
