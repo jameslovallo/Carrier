@@ -67,4 +67,39 @@ class FeedDiscoveryClientTest {
         assertEquals("Short essays on software and craft.", parsed.description)
         assertEquals("https://notes.example.org/logo.png", parsed.iconUrl)
     }
+
+    @Test
+    fun `buildGoogleNewsSearchFeed builds localized topic RSS feed`() {
+        val feed = client.buildGoogleNewsSearchFeed("electric vehicles", java.util.Locale.US)
+        assertEquals("Google News — electric vehicles", feed?.title)
+        assertEquals(
+            "https://news.google.com/rss/search?q=electric%20vehicles&hl=en-US&gl=US&ceid=US%3Aen",
+            feed?.feedUrl,
+        )
+        assertEquals(null, client.buildGoogleNewsSearchFeed("   ", java.util.Locale.US))
+        assertEquals(null, client.buildGoogleNewsSearchFeed("https://example.com", java.util.Locale.US))
+    }
+
+    @Test
+    fun `rewriteGoogleNewsTopicUrl rewrites browser topic and search URLs to RSS`() {
+        val topic = client.rewriteGoogleNewsTopicUrl(
+            "https://news.google.com/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNRGRqTVhZU0FtVnVHZ0pWVXlnQVAB",
+            java.util.Locale.US,
+        )
+        assertEquals(
+            "https://news.google.com/rss/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNRGRqTVhZU0FtVnVHZ0pWVXlnQVAB?hl=en-US&gl=US&ceid=US%3Aen",
+            topic,
+        )
+
+        val search = client.rewriteGoogleNewsTopicUrl(
+            "https://news.google.com/search?q=AI+agents",
+            java.util.Locale.US,
+        )
+        assertEquals(
+            "https://news.google.com/rss/search?q=AI+agents&hl=en-US&gl=US&ceid=US%3Aen",
+            search,
+        )
+
+        assertEquals(null, client.rewriteGoogleNewsTopicUrl("https://example.com/topics/123"))
+    }
 }

@@ -11,6 +11,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class RemoteFeedSearchResult(
@@ -37,7 +38,8 @@ class FeedDiscoveryClient(
         if (looksLikeUrlOrDomain(query)) {
             val normalizedUrl = normalizeCandidateUrl(query)
             if (normalizedUrl != null) {
-                discoverFromUrl(normalizedUrl).forEach { result ->
+                val targetUrl = rewriteGoogleNewsTopicUrl(normalizedUrl) ?: normalizedUrl
+                discoverFromUrl(targetUrl).forEach { result ->
                     results.putIfAbsent(result.feedUrl.lowercase(), result)
                 }
             }
@@ -46,9 +48,23 @@ class FeedDiscoveryClient(
             }
         }
 
-        // Fall back to Feedly Cloud Search for topic/publication names or domains without links.
-        searchFeedly(query).forEach { result ->
-            results.putIfAbsent(result.feedUrl.lowercase(), result)
+        // Include the Google News topic RSS feed at the top for keyword/topic searches.
+        val googleNewsFeed = buildGoogleNewsSearchFeed(query)
+        if (googleNewsFeed != null) {
+            results.putIfAbsent(googleNewsFeed.feedUrl.lowercase(), googleNewsFeed)
+        }
+
+        // Also search Feedly Cloud Search for matching publications/blogs.
+        val feedlyError = try {
+            searchFeedly(query).forEach { result ->
+                results.putIfAbsent(result.feedUrl.lowercase(), result)
+            }
+            null
+        } catch (e: IOException) {
+            e
+        }
+        if (results.isEmpty() && feedlyError != null) {
+            throw feedlyError
         }
 
         results.values.toList()
@@ -76,6 +92,63 @@ class FeedDiscoveryClient(
         val parsed = withScheme.toHttpUrlOrNull() ?: return null
         if (parsed.scheme != "https" && parsed.scheme != "http") return null
         return parsed.toString()
+    }
+
+    internal fun buildGoogleNewsSearchFeed(
+        query: String,
+        locale: Locale = Locale.getDefault(),
+    ): RemoteFeedSearchResult? {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() || looksLikeUrlOrDomain(trimmed)) return null
+
+        val (hl, gl, ceid) = googleNewsLocaleParams(locale)
+        val feedUrl = GOOGLE_NEWS_RSS_SEARCH_URL
+            .toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.addQueryParameter("q", trimmed)
+            ?.addQueryParameter("hl", hl)
+            ?.addQueryParameter("gl", gl)
+            ?.addQueryParameter("ceid", ceid)
+            ?.build()
+            ?.toString()
+            ?: return null
+
+        return RemoteFeedSearchResult(
+            title = "Google News — $trimmed",
+            feedUrl = feedUrl,
+            siteUrl = GOOGLE_NEWS_SITE_URL,
+            iconUrl = GOOGLE_NEWS_ICON_URL,
+            description = "Google News topic feed for \"$trimmed\"",
+        )
+    }
+
+    internal fun rewriteGoogleNewsTopicUrl(
+        url: String,
+        locale: Locale = Locale.getDefault(),
+    ): String? {
+        val parsed = url.toHttpUrlOrNull() ?: return null
+        if (!parsed.host.equals("news.google.com", ignoreCase = true)) return null
+
+        val path = parsed.encodedPath
+        val (hl, gl, ceid) = googleNewsLocaleParams(locale)
+
+        val rewrittenPath = when {
+            path.startsWith("/topics/") -> "/rss$path"
+            path == "/search" && !parsed.queryParameter("q").isNullOrBlank() -> "/rss/search"
+            else -> return null
+        }
+
+        val builder = parsed.newBuilder().encodedPath(rewrittenPath)
+        if (parsed.queryParameter("hl").isNullOrBlank()) builder.setQueryParameter("hl", hl)
+        if (parsed.queryParameter("gl").isNullOrBlank()) builder.setQueryParameter("gl", gl)
+        if (parsed.queryParameter("ceid").isNullOrBlank()) builder.setQueryParameter("ceid", ceid)
+        return builder.build().toString()
+    }
+
+    private fun googleNewsLocaleParams(locale: Locale): Triple<String, String, String> {
+        val lang = locale.language.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT) ?: "en"
+        val country = locale.country.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT) ?: "US"
+        return Triple("$lang-$country", country, "$country:$lang")
     }
 
     private fun discoverFromUrl(url: String): List<RemoteFeedSearchResult> {
@@ -353,7 +426,10 @@ class FeedDiscoveryClient(
 
     companion object {
         private const val MAX_BYTES = 256 * 1024 // 256 KB cap
-        private const val USER_AGENT = "Dayfeed/1.0 (Android; RSS Discovery)"
+        private const val USER_AGENT = "MoodRead/1.0 (Android; RSS Discovery)"
+        private const val GOOGLE_NEWS_SITE_URL = "https://news.google.com/"
+        private const val GOOGLE_NEWS_RSS_SEARCH_URL = "https://news.google.com/rss/search"
+        private const val GOOGLE_NEWS_ICON_URL = "https://news.google.com/favicon.ico"
 
         private val DOMAIN_REGEX = Regex("""^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?::\d{1,5})?(?:/.*)?$""")
 
