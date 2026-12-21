@@ -391,7 +391,7 @@ class ArticleRepository(
         } else {
             article
         }
-        if (parsed.blocks.isNotEmpty()) {
+        if (parsed.blocks.isNotEmpty() && parsed.isRemoteContent) {
             articleDao.saveParsedContent(
                 id = article.id,
                 json = contentParser.serializeCached(parsed.blocks, bestHero),

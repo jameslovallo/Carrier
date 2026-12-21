@@ -5,6 +5,9 @@ import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.dankito.readability4j.extended.Readability4JExtended
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -14,6 +17,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
@@ -44,6 +48,7 @@ data class ParsedArticle(
     val blocks: List<ArticleBlock>,
     val plainText: String,
     val heroImageUrl: String?,
+    val isRemoteContent: Boolean = false,
 )
 
 /**
@@ -60,6 +65,8 @@ class ArticleContentParser(
         .build()
 
     private val payloadAdapter = moshi.adapter(CachedParsedPayload::class.java)
+    private val hostMutexes = ConcurrentHashMap<String, Mutex>()
+    private val hostCooldownUntilMillis = ConcurrentHashMap<String, Long>()
 
     fun serializeCached(blocks: List<ArticleBlock>, heroImageUrl: String?): String {
         return payloadAdapter.toJson(
@@ -114,19 +121,24 @@ class ArticleContentParser(
                     baseUrl = fetchTargetUrl,
                     articleTitle = articleTitle,
                     existingHeroImageUrl = existingHeroImageUrl,
-                )
+                ).copy(isRemoteContent = true)
             }.getOrNull()
         } else {
             null
         }
 
         when {
-            remoteParsed == null && feedParsed == null -> ParsedArticle(emptyList(), "", validHeroOrNull(existingHeroImageUrl))
-            remoteParsed == null -> feedParsed!!
+            remoteParsed == null && feedParsed == null -> ParsedArticle(
+                blocks = emptyList(),
+                plainText = "",
+                heroImageUrl = validHeroOrNull(existingHeroImageUrl),
+                isRemoteContent = false,
+            )
+            remoteParsed == null -> feedParsed!!.copy(isRemoteContent = false)
             feedParsed == null -> remoteParsed
             remoteParsed.plainText.length >= (feedParsed.plainText.length * 0.85).toInt() &&
                 remoteParsed.plainText.length >= 160 -> remoteParsed
-            feedParsed.plainText.length > remoteParsed.plainText.length -> feedParsed
+            feedParsed.plainText.length > remoteParsed.plainText.length -> feedParsed.copy(isRemoteContent = false)
             else -> remoteParsed
         }
     }
@@ -143,79 +155,136 @@ class ArticleContentParser(
         } else {
             articleUrl
         }
-        runCatching {
-            val request = Request.Builder()
-                .url(targetUrl)
-                .get()
-                .header("User-Agent", BROWSER_USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .build()
+        val hostKey = hostKeyOf(targetUrl)
+        val cooldownUntil = hostCooldownUntilMillis[hostKey] ?: 0L
+        if (System.currentTimeMillis() < cooldownUntil) return@withContext null
 
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val contentType = response.header("Content-Type").orEmpty().lowercase()
-                if (contentType.isNotEmpty() && !contentType.contains("html") && !contentType.contains("xml")) {
-                    return@use null
-                }
-                val body = response.body ?: return@use null
-                val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-                val finalUrl = response.request.url.toString()
-                val source = body.source()
-                var totalRead = 0L
-                var checkedHead = false
-                val chunks = java.io.ByteArrayOutputStream()
-                val scratch = ByteArray(16 * 1024)
+        val hostMutex = hostMutexes.getOrPut(hostKey) { Mutex() }
+        hostMutex.withLock {
+            val activeCooldown = hostCooldownUntilMillis[hostKey] ?: 0L
+            if (System.currentTimeMillis() < activeCooldown) return@withLock null
 
-                while (totalRead < MAX_IMAGE_SCAN_BYTES) {
-                    val toRead = minOf(scratch.size.toLong(), MAX_IMAGE_SCAN_BYTES - totalRead).toInt()
-                    val count = source.read(scratch, 0, toRead)
-                    if (count <= 0) break
-                    chunks.write(scratch, 0, count)
-                    totalRead += count
+            runCatching {
+                val request = buildHtmlRequest(targetUrl)
 
-                    if (!checkedHead && totalRead >= 2048L) {
-                        val partialHtml = String(chunks.toByteArray(), charset)
-                        if (partialHtml.contains("</head>", ignoreCase = true) || totalRead >= MAX_HEAD_BYTES) {
-                            checkedHead = true
-                            val headDoc = Jsoup.parse(partialHtml, finalUrl)
-                            val headHero = extractMetaHeroImage(headDoc)
-                            if (headHero != null) return@use headHero
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (response.code == HTTP_TOO_MANY_REQUESTS) {
+                        recordRateLimitCooldown(hostKey, response.header("Retry-After"))
+                        return@use null
+                    }
+                    if (!response.isSuccessful) return@use null
+                    val contentType = response.header("Content-Type").orEmpty().lowercase()
+                    if (contentType.isNotEmpty() && !contentType.contains("html") && !contentType.contains("xml")) {
+                        return@use null
+                    }
+                    val body = response.body ?: return@use null
+                    val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                    val finalUrl = response.request.url.toString()
+                    val source = body.source()
+                    var totalRead = 0L
+                    var checkedHead = false
+                    val chunks = java.io.ByteArrayOutputStream()
+                    val scratch = ByteArray(16 * 1024)
+
+                    while (totalRead < MAX_IMAGE_SCAN_BYTES) {
+                        val toRead = minOf(scratch.size.toLong(), MAX_IMAGE_SCAN_BYTES - totalRead).toInt()
+                        val count = source.read(scratch, 0, toRead)
+                        if (count <= 0) break
+                        chunks.write(scratch, 0, count)
+                        totalRead += count
+
+                        if (!checkedHead && totalRead >= 2048L) {
+                            val partialHtml = String(chunks.toByteArray(), charset)
+                            if (partialHtml.contains("</head>", ignoreCase = true) || totalRead >= MAX_HEAD_BYTES) {
+                                checkedHead = true
+                                val headDoc = Jsoup.parse(partialHtml, finalUrl)
+                                val headHero = extractMetaHeroImage(headDoc)
+                                if (headHero != null) return@use headHero
+                            }
                         }
                     }
+
+                    val fullHtml = String(chunks.toByteArray(), charset)
+                    extractHeroImageFromHtml(fullHtml, finalUrl)
                 }
-
-                val fullHtml = String(chunks.toByteArray(), charset)
-                extractHeroImageFromHtml(fullHtml, finalUrl)
-            }
-        }.getOrNull()
-    }
-
-    private fun fetchPageHtml(url: String): String {
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .header("User-Agent", BROWSER_USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .build()
-
-        okHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val contentType = response.header("Content-Type").orEmpty().lowercase()
-            if (contentType.isNotEmpty() && !contentType.contains("html") && !contentType.contains("xml")) {
-                throw IOException("Unsupported content type")
-            }
-            val body = response.body ?: return ""
-            val bytes = body.source().let { source ->
-                source.request(MAX_HTML_BYTES + 1L)
-                val size = minOf(source.buffer.size, MAX_HTML_BYTES.toLong())
-                source.buffer.readByteArray(size)
-            }
-            val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-            return String(bytes, charset)
+            }.getOrNull()
         }
     }
+
+    private suspend fun fetchPageHtml(url: String): String {
+        val hostKey = hostKeyOf(url)
+        val hostMutex = hostMutexes.getOrPut(hostKey) { Mutex() }
+        return hostMutex.withLock {
+            val remainingCooldown = (hostCooldownUntilMillis[hostKey] ?: 0L) - System.currentTimeMillis()
+            if (remainingCooldown > 0L) {
+                delay(minOf(remainingCooldown, MAX_FOREGROUND_RETRY_WAIT_MS))
+            }
+
+            var attempt = 0
+            while (true) {
+                val request = buildHtmlRequest(url)
+                val result = okHttpClient.newCall(request).execute().use { response ->
+                    if (response.code == HTTP_TOO_MANY_REQUESTS && attempt == 0) {
+                        val retryDelayMs = parseRetryAfterMillis(response.header("Retry-After"))
+                        recordRateLimitCooldown(hostKey, response.header("Retry-After"))
+                        RetryableWait(retryDelayMs)
+                    } else if (!response.isSuccessful) {
+                        if (response.code == HTTP_TOO_MANY_REQUESTS) {
+                            recordRateLimitCooldown(hostKey, response.header("Retry-After"))
+                        }
+                        throw IOException("HTTP ${response.code}")
+                    } else {
+                        val contentType = response.header("Content-Type").orEmpty().lowercase()
+                        if (contentType.isNotEmpty() && !contentType.contains("html") && !contentType.contains("xml")) {
+                            throw IOException("Unsupported content type")
+                        }
+                        val body = response.body ?: return@use HtmlResult("")
+                        val bytes = body.source().let { source ->
+                            source.request(MAX_HTML_BYTES + 1L)
+                            val size = minOf(source.buffer.size, MAX_HTML_BYTES.toLong())
+                            source.buffer.readByteArray(size)
+                        }
+                        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                        HtmlResult(String(bytes, charset))
+                    }
+                }
+                when (result) {
+                    is HtmlResult -> return@withLock result.html
+                    is RetryableWait -> {
+                        attempt++
+                        delay(minOf(result.waitMs, MAX_FOREGROUND_RETRY_WAIT_MS))
+                    }
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            ""
+        }
+    }
+
+    private fun buildHtmlRequest(url: String): Request = Request.Builder()
+        .url(url)
+        .get()
+        .header("User-Agent", BROWSER_USER_AGENT)
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Sec-Fetch-Dest", "document")
+        .header("Sec-Fetch-Mode", "navigate")
+        .header("Sec-Fetch-Site", "none")
+        .header("Sec-Fetch-User", "?1")
+        .header("Upgrade-Insecure-Requests", "1")
+        .build()
+
+    private fun hostKeyOf(url: String): String =
+        url.toHttpUrlOrNull()?.host?.lowercase() ?: url.lowercase()
+
+    private fun recordRateLimitCooldown(hostKey: String, retryAfterHeader: String?) {
+        val waitMs = parseRetryAfterMillis(retryAfterHeader)
+        hostCooldownUntilMillis[hostKey] = System.currentTimeMillis() + waitMs
+    }
+
+    private sealed interface FetchOutcome
+    private data class HtmlResult(val html: String) : FetchOutcome
+    private data class RetryableWait(val waitMs: Long) : FetchOutcome
 
     internal fun extractFromHtml(
         html: String,
@@ -227,6 +296,7 @@ class ArticleContentParser(
         val rawDoc = Jsoup.parse(html, safeBase)
 
         val metaHeroImage = extractMetaHeroImage(rawDoc)
+        val jsonLdArticleBody = extractJsonLdArticleBody(rawDoc)
         preprocessDocument(rawDoc)
 
         val readabilityArticle = runCatching {
@@ -252,8 +322,45 @@ class ArticleContentParser(
         val rawBlocks = mutableListOf<ArticleBlock>()
         collectBlocks(extractedRoot, rawBlocks, seenText, seenImages)
 
-        // If Readability returned almost no prose, fall back to walking the preprocessed body.
-        if (rawBlocks.sumOf { it.text.length } < 140) {
+        // If Readability returned almost no prose, try standard semantic article containers first.
+        if (rawBlocks.sumOf { it.text.length } < MIN_EXTRACTED_TEXT_CHARS) {
+            var bestCandidateBlocks: List<ArticleBlock>? = null
+            var bestCandidateLength = rawBlocks.sumOf { it.text.length }
+
+            for (selector in SEMANTIC_ARTICLE_SELECTORS) {
+                for (container in rawDoc.select(selector)) {
+                    val candidateBlocks = mutableListOf<ArticleBlock>()
+                    val candidateText = HashSet<String>()
+                    val candidateImages = HashSet<String>()
+                    if (resolvedHero != null) {
+                        candidateImages += canonicalImageKey(resolvedHero)
+                    }
+                    collectBlocks(container, candidateBlocks, candidateText, candidateImages)
+                    val len = candidateBlocks.sumOf { it.text.length }
+                    if (len > bestCandidateLength) {
+                        bestCandidateLength = len
+                        bestCandidateBlocks = candidateBlocks
+                    }
+                }
+            }
+
+            if (bestCandidateBlocks != null && bestCandidateLength >= MIN_EXTRACTED_TEXT_CHARS) {
+                rawBlocks.clear()
+                rawBlocks.addAll(bestCandidateBlocks)
+            }
+        }
+
+        // Next fallback: structured JSON-LD articleBody embedded in <script type="application/ld+json">.
+        if (rawBlocks.sumOf { it.text.length } < MIN_EXTRACTED_TEXT_CHARS && !jsonLdArticleBody.isNullOrBlank()) {
+            val jsonLdBlocks = parsePlainTextParagraphs(jsonLdArticleBody)
+            if (jsonLdBlocks.sumOf { it.text.length } >= MIN_EXTRACTED_TEXT_CHARS) {
+                rawBlocks.clear()
+                rawBlocks.addAll(jsonLdBlocks)
+            }
+        }
+
+        // Last-resort fallback: walk the full preprocessed body.
+        if (rawBlocks.sumOf { it.text.length } < MIN_EXTRACTED_TEXT_CHARS) {
             rawBlocks.clear()
             seenText.clear()
             seenImages.clear()
@@ -572,13 +679,103 @@ class ArticleContentParser(
     }
 
     companion object {
-        const val PARSER_VERSION = 5
+        const val PARSER_VERSION = 6
 
+        private const val HTTP_TOO_MANY_REQUESTS = 429
+        private const val MIN_EXTRACTED_TEXT_CHARS = 140
+        private const val DEFAULT_RETRY_AFTER_MS = 1_500L
+        private const val MIN_RETRY_AFTER_MS = 1_000L
+        private const val MAX_RETRY_AFTER_MS = 15_000L
+        private const val MAX_FOREGROUND_RETRY_WAIT_MS = 4_000L
         private const val MAX_HTML_BYTES = 5 * 1024 * 1024 // 5 MB cap
         private const val MAX_HEAD_BYTES = 256L * 1024L // 256 KB head scan target
         private const val MAX_IMAGE_SCAN_BYTES = 512L * 1024L // 512 KB cap for image backfill
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        private val SEMANTIC_ARTICLE_SELECTORS = listOf(
+            "[itemprop=articleBody]",
+            ".entry-content",
+            ".post-content",
+            ".article-content",
+            ".story-body",
+            "article",
+            "main",
+        )
+
+        private val JSON_LD_ARTICLE_BODY_REGEX = Regex(
+            """"articleBody"\s*:\s*"((?:\\.|[^"\\])*)"""",
+        )
+
+        internal fun parseRetryAfterMillis(header: String?): Long {
+            val seconds = header?.trim()?.toLongOrNull() ?: return DEFAULT_RETRY_AFTER_MS
+            return (seconds * 1_000L).coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
+        }
+
+        internal fun extractJsonLdArticleBody(doc: Document): String? {
+            var best: String? = null
+            for (script in doc.select("script[type=application/ld+json]")) {
+                val raw = script.data()
+                if (!raw.contains("\"articleBody\"")) continue
+                for (match in JSON_LD_ARTICLE_BODY_REGEX.findAll(raw)) {
+                    val decoded = unescapeJsonString(match.groupValues[1]).trim()
+                    if (decoded.length > (best?.length ?: 0)) {
+                        best = decoded
+                    }
+                }
+            }
+            return best
+        }
+
+        private fun unescapeJsonString(raw: String): String {
+            val out = StringBuilder(raw.length)
+            var i = 0
+            while (i < raw.length) {
+                val c = raw[i]
+                if (c == '\\' && i + 1 < raw.length) {
+                    val next = raw[i + 1]
+                    when (next) {
+                        'n' -> { out.append('\n'); i += 2 }
+                        'r' -> { out.append('\r'); i += 2 }
+                        't' -> { out.append('\t'); i += 2 }
+                        '"' -> { out.append('"'); i += 2 }
+                        '\\' -> { out.append('\\'); i += 2 }
+                        '/' -> { out.append('/'); i += 2 }
+                        'u' -> {
+                            if (i + 5 < raw.length) {
+                                val hex = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                                if (hex != null) {
+                                    out.append(hex.toChar())
+                                    i += 6
+                                } else {
+                                    out.append(next); i += 2
+                                }
+                            } else {
+                                out.append(next); i += 2
+                            }
+                        }
+                        else -> { out.append(next); i += 2 }
+                    }
+                } else {
+                    out.append(c)
+                    i++
+                }
+            }
+            return out.toString()
+        }
+
+        private fun parsePlainTextParagraphs(rawText: String): List<ArticleBlock> {
+            val normalized = rawText.replace("\r\n", "\n").trim()
+            if (normalized.isEmpty()) return emptyList()
+            val paragraphs = normalized.split(Regex("""\n{2,}"""))
+                .map { it.trim().replace(Regex("""\s+"""), " ") }
+                .filter { it.isNotBlank() }
+            if (paragraphs.size >= 2) {
+                return paragraphs.map { ArticleBlock(type = ArticleBlock.TYPE_PARAGRAPH, text = it) }
+            }
+            // Some publishers flatten articleBody to a single line; split on sentence groups if very long.
+            return listOf(ArticleBlock(type = ArticleBlock.TYPE_PARAGRAPH, text = normalized.replace(Regex("""\s+"""), " ")))
+        }
 
         private const val PRE_NOISE_TAGS =
             "script, style, noscript, iframe, nav, footer, aside, form, button, svg, canvas, video, audio"
