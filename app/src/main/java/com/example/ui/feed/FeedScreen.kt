@@ -139,7 +139,15 @@ fun FeedScreen(
     // or newly prepended articles keep the viewport fixed to the top without jumping.
     val currentArticles by rememberUpdatedState(uiState.articles)
     val currentIsRefreshing by rememberUpdatedState(uiState.isRefreshing)
+    val currentIsInitialSyncPending by rememberUpdatedState(uiState.isInitialSyncPending)
+    val firstArticleId = uiState.articles.firstOrNull()?.id
+    var previousFirstArticleId by rememberSaveable { mutableStateOf<String?>(null) }
     var userScrolledAwayFromTop by rememberSaveable { mutableStateOf(false) }
+
+    val pendingSnapToTop = firstArticleId != null &&
+        previousFirstArticleId != firstArticleId &&
+        !userScrolledAwayFromTop
+    val currentPendingSnapToTop by rememberUpdatedState(pendingSnapToTop)
 
     LaunchedEffect(listState) {
         snapshotFlow {
@@ -151,9 +159,11 @@ fun FeedScreen(
         }
             .distinctUntilChanged()
             .collect { (firstVisible, scrollOffset, isScrolling) ->
-                if (!isScrolling) return@collect
+                if (!isScrolling || currentIsRefreshing || currentIsInitialSyncPending || currentPendingSnapToTop) {
+                    return@collect
+                }
                 userScrolledAwayFromTop = firstVisible > 0 || scrollOffset > 0
-                if (currentIsRefreshing || firstVisible <= 0) return@collect
+                if (firstVisible <= 0) return@collect
 
                 val list = currentArticles
                 val endIndex = minOf(firstVisible, list.size)
@@ -166,9 +176,8 @@ fun FeedScreen(
             }
     }
 
-    val firstArticleId = uiState.articles.firstOrNull()?.id
-    var previousFirstArticleId by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(firstArticleId, uiState.isRefreshing) {
+    LaunchedEffect(firstArticleId, uiState.isRefreshing, uiState.isInitialSyncPending) {
+        if (uiState.isInitialSyncPending) return@LaunchedEffect
         if (firstArticleId == null) {
             userScrolledAwayFromTop = false
             previousFirstArticleId = null
@@ -176,14 +185,9 @@ fun FeedScreen(
         }
         val isInitialPopulation = previousFirstArticleId == null
         val topItemChanged = previousFirstArticleId != firstArticleId
-        val isAlreadyScrolled = userScrolledAwayFromTop ||
-            listState.firstVisibleItemIndex > 0 ||
-            listState.firstVisibleItemScrollOffset > 0
-        if (isInitialPopulation || topItemChanged) {
-            if (!isAlreadyScrolled) {
-                listState.scrollToItem(0, 0)
-                userScrolledAwayFromTop = false
-            }
+        if (isInitialPopulation || (topItemChanged && !userScrolledAwayFromTop)) {
+            listState.scrollToItem(0, 0)
+            userScrolledAwayFromTop = false
         }
         previousFirstArticleId = firstArticleId
     }
@@ -223,7 +227,9 @@ fun FeedScreen(
                 indicator = {},
             ) {
                 when {
-                    !uiState.hasLoadedInitialState || (uiState.articles.isEmpty() && uiState.isRefreshing) -> {
+                    !uiState.hasLoadedInitialState ||
+                        uiState.isInitialSyncPending ||
+                        (uiState.articles.isEmpty() && uiState.isRefreshing) -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -295,7 +301,14 @@ fun FeedScreen(
                                         SwipeableArticleRow(
                                             article = article,
                                             isDimmed = isSessionRead,
-                                            onOpen = { onOpenArticle(article.id) },
+                                            onOpen = {
+                                                if (listState.firstVisibleItemIndex > 0 ||
+                                                    listState.firstVisibleItemScrollOffset > 0
+                                                ) {
+                                                    userScrolledAwayFromTop = true
+                                                }
+                                                onOpenArticle(article.id)
+                                            },
                                             onToggleSave = { viewModel.toggleSaved(article.id) },
                                             modifier = Modifier.fillMaxWidth(),
                                         )

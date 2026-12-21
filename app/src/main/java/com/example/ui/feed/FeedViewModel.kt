@@ -23,6 +23,7 @@ data class FeedUiState(
     val syncError: String? = null,
     val sessionMarkedReadIds: Set<String> = emptySet(),
     val hasLoadedInitialState: Boolean = false,
+    val isInitialSyncPending: Boolean = true,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -31,6 +32,7 @@ class FeedViewModel(
 ) : ViewModel() {
 
     private val isRefreshing = MutableStateFlow(false)
+    private val isInitialSyncPending = MutableStateFlow(true)
     private val syncError = MutableStateFlow<String?>(null)
 
     private val articlesFlow = repository.sessionKeepIds.flatMapLatest { keepSet ->
@@ -57,8 +59,12 @@ class FeedViewModel(
     val uiState: StateFlow<FeedUiState> = combine(
         baseStateFlow,
         repository.observeSavedCount(),
-    ) { state, savedCount ->
-        state.copy(savedCount = savedCount)
+        isInitialSyncPending,
+    ) { state, savedCount, initialPending ->
+        state.copy(
+            savedCount = savedCount,
+            isInitialSyncPending = initialPending,
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -75,25 +81,29 @@ class FeedViewModel(
     fun refresh(clearSessionRead: Boolean = true) {
         if (isRefreshing.value) return
         viewModelScope.launch {
-            val creds = repository.getCredentials()
-            if (!creds.isConfigured) {
-                syncError.value = null
-                return@launch
-            }
-            if (clearSessionRead) {
-                repository.clearSessionKeepIds()
-            }
-            isRefreshing.value = true
-            syncError.value = null
-            when (val result = repository.syncArticles()) {
-                SyncResult.Success -> {
+            try {
+                val creds = repository.getCredentials()
+                if (!creds.isConfigured) {
                     syncError.value = null
-                    viewModelScope.launch { repository.enrichMissingImages() }
+                    return@launch
                 }
-                SyncResult.NotConfigured -> syncError.value = null
-                is SyncResult.Error -> syncError.value = result.message
+                if (clearSessionRead) {
+                    repository.clearSessionKeepIds()
+                }
+                isRefreshing.value = true
+                syncError.value = null
+                when (val result = repository.syncArticles()) {
+                    SyncResult.Success -> {
+                        syncError.value = null
+                        viewModelScope.launch { repository.enrichMissingImages() }
+                    }
+                    SyncResult.NotConfigured -> syncError.value = null
+                    is SyncResult.Error -> syncError.value = result.message
+                }
+            } finally {
+                isRefreshing.value = false
+                isInitialSyncPending.value = false
             }
-            isRefreshing.value = false
         }
     }
 
