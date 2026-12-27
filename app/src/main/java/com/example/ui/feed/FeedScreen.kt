@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -696,6 +697,7 @@ private fun ArticleCardContent(
     onOpen: () -> Unit,
 ) {
     val context = LocalContext.current
+    val isTablet = LocalConfiguration.current.screenWidthDp >= TABLET_MIN_WIDTH_DP
     val alpha by animateFloatAsState(
         targetValue = if (isDimmed) 0.65f else 1f,
         label = "article_read_alpha",
@@ -704,22 +706,57 @@ private fun ArticleCardContent(
         DateHeaderFormatter.compactTime(context, article.publishedAtMillis)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 16.dp, vertical = 16.dp)
-            .alpha(alpha),
-    ) {
-        RemoteArticleImage(
-            imageUrl = article.imageUrl,
-            contentDescription = stringResource(R.string.cd_article_image),
-            cornerRadius = 16.dp,
-            aspectRatio = 16f / 10f,
-            bottomSpacing = 14.dp,
-            animateIn = false,
-        )
+    val cardModifier = Modifier
+        .fillMaxWidth()
+        .clickable(onClick = onOpen)
+        .padding(horizontal = 16.dp, vertical = 16.dp)
+        .alpha(alpha)
 
+    if (isTablet) {
+        Row(
+            modifier = cardModifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            RemoteArticleImage(
+                imageUrl = article.imageUrl,
+                contentDescription = stringResource(R.string.cd_article_image),
+                modifier = Modifier.width(200.dp),
+                cornerRadius = 16.dp,
+                aspectRatio = 16f / 10f,
+                animateIn = false,
+            )
+            ArticleCardText(
+                article = article,
+                timeLabel = timeLabel,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    } else {
+        Column(modifier = cardModifier) {
+            RemoteArticleImage(
+                imageUrl = article.imageUrl,
+                contentDescription = stringResource(R.string.cd_article_image),
+                cornerRadius = 16.dp,
+                aspectRatio = 16f / 10f,
+                bottomSpacing = 14.dp,
+                animateIn = false,
+            )
+            ArticleCardText(
+                article = article,
+                timeLabel = timeLabel,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArticleCardText(
+    article: ArticleEntity,
+    timeLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
         Text(
             text = article.title,
             style = MaterialTheme.typography.titleLarge,
@@ -761,6 +798,8 @@ private fun ArticleCardContent(
         }
     }
 }
+
+private const val TABLET_MIN_WIDTH_DP = 600
 
 @Composable
 private fun EmptyFeedState(
