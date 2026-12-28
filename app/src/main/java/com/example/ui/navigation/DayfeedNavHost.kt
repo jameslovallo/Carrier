@@ -16,6 +16,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.AppContainer
 import com.example.ai.ArticleSpeechController
+import com.example.data.remote.RemoteFeedSearchResult
 import com.example.ui.feed.FeedScreen
 import com.example.ui.feed.FeedViewModel
 import com.example.ui.preview.FeedPreviewScreen
@@ -42,6 +43,15 @@ private const val ARG_ICON_URL = "iconUrl"
 fun DayfeedNavHost(appContainer: AppContainer) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val navigateToFeedPreview: (RemoteFeedSearchResult) -> Unit = { result ->
+        val feedUrl = Uri.encode(result.feedUrl)
+        val title = Uri.encode(result.title)
+        val siteUrl = Uri.encode(result.siteUrl.orEmpty())
+        val iconUrl = Uri.encode(result.iconUrl.orEmpty())
+        navController.navigate(
+            "$ROUTE_FEED_PREVIEW?$ARG_FEED_URL=$feedUrl&$ARG_FEED_TITLE=$title&$ARG_SITE_URL=$siteUrl&$ARG_ICON_URL=$iconUrl"
+        )
+    }
 
     NavHost(
         navController = navController,
@@ -76,6 +86,7 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                 onOpenSettings = {
                     navController.navigate(ROUTE_SETTINGS)
                 },
+                onPreviewFeed = navigateToFeedPreview,
             )
         }
 
@@ -102,15 +113,7 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                 onSyncSuccess = {
                     navController.popBackStack()
                 },
-                onPreviewFeed = { result ->
-                    val feedUrl = Uri.encode(result.feedUrl)
-                    val title = Uri.encode(result.title)
-                    val siteUrl = Uri.encode(result.siteUrl.orEmpty())
-                    val iconUrl = Uri.encode(result.iconUrl.orEmpty())
-                    navController.navigate(
-                        "$ROUTE_FEED_PREVIEW?$ARG_FEED_URL=$feedUrl&$ARG_FEED_TITLE=$title&$ARG_SITE_URL=$siteUrl&$ARG_ICON_URL=$iconUrl"
-                    )
-                },
+                onPreviewFeed = navigateToFeedPreview,
             )
         }
 

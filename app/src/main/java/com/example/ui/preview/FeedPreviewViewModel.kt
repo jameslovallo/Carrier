@@ -6,8 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.ArticleEntity
 import com.example.data.repository.ArticleRepository
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -44,6 +46,13 @@ class FeedPreviewViewModel(
         )
     )
     val uiState: StateFlow<FeedPreviewUiState> = _uiState.asStateFlow()
+
+    val savedArticles: StateFlow<List<ArticleEntity>> = repository.observeSavedArticles()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList(),
+        )
 
     init {
         viewModelScope.launch {
@@ -115,6 +124,27 @@ class FeedPreviewViewModel(
                     },
                 )
             }
+        }
+    }
+
+    fun savePreviewArticle(article: ArticleEntity, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val newlySaved = repository.savePreviewArticle(article)
+            _uiState.update { state ->
+                state.copy(
+                    savedIds = state.savedIds + article.id,
+                    articles = state.articles.map { item ->
+                        if (item.id == article.id) item.copy(isSaved = true) else item
+                    },
+                )
+            }
+            onResult(newlySaved)
+        }
+    }
+
+    fun toggleSavedById(articleId: String) {
+        viewModelScope.launch {
+            repository.toggleSaved(articleId)
         }
     }
 

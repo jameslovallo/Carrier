@@ -125,6 +125,13 @@ class ArticleRepository(
         return targetSaved
     }
 
+    suspend fun savePreviewArticle(article: ArticleEntity): Boolean {
+        val stored = ensurePreviewArticleInDb(article)
+        if (stored.isSaved) return false
+        articleDao.setSaved(id = stored.id, isSaved = true, pendingSync = false)
+        return true
+    }
+
     suspend fun getCredentials(): FreshRssCredentials = credentialStore.getCredentials()
 
     /**
@@ -406,6 +413,35 @@ class ArticleRepository(
             }
         }
         return targetSaved
+    }
+
+    suspend fun saveArticle(id: String): Boolean {
+        val existing = articleDao.getArticle(id) ?: return false
+        if (existing.isSaved) return false
+        if (existing.isLocalOnly) {
+            articleDao.setSaved(id = id, isSaved = true, pendingSync = false)
+            return true
+        }
+        val creds = credentialStore.getCredentials()
+        articleDao.setSaved(id = id, isSaved = true, pendingSync = creds.isConfigured)
+
+        if (creds.isConfigured) {
+            runCatching {
+                val (baseUrl, authToken) = ensureAuthToken(creds)
+                executeWithReauth(creds, baseUrl, authToken) { activeToken ->
+                    val actionToken = freshRssClient.fetchActionToken(baseUrl, activeToken)
+                    freshRssClient.editTag(
+                        baseUrl = baseUrl,
+                        authToken = activeToken,
+                        actionToken = actionToken,
+                        itemId = id,
+                        addTag = FreshRssClient.TAG_STARRED,
+                    )
+                }
+                articleDao.clearPendingSaveSync(id)
+            }
+        }
+        return true
     }
 
     suspend fun loadFullArticle(articleId: String): LoadedArticleContent? {

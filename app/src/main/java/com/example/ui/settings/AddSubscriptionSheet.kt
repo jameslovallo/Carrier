@@ -1,5 +1,6 @@
 package com.example.ui.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +71,9 @@ internal fun AddSubscriptionBottomSheet(
     onPreviewFeed: (RemoteFeedSearchResult) -> Unit,
     onSubscribe: (RemoteFeedSearchResult) -> Unit,
     onDismiss: () -> Unit,
+    canSubscribe: Boolean = true,
+    @StringRes titleRes: Int = R.string.settings_add_subscription_title,
+    @StringRes hintRes: Int = R.string.settings_add_subscription_hint,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val focusRequester = remember { FocusRequester() }
@@ -97,13 +101,13 @@ internal fun AddSubscriptionBottomSheet(
                     .padding(horizontal = 24.dp),
             ) {
                 Text(
-                    text = stringResource(R.string.settings_add_subscription_title),
+                    text = stringResource(titleRes),
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = stringResource(R.string.settings_add_subscription_hint),
+                    text = stringResource(hintRes),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -221,6 +225,7 @@ internal fun AddSubscriptionBottomSheet(
                                 result = result,
                                 isSubscribed = isAlreadySubscribed,
                                 isSubscribing = isSubscribing,
+                                canSubscribe = canSubscribe,
                                 onPreview = { onPreviewFeed(result) },
                                 onSubscribe = { onSubscribe(result) },
                             )
@@ -258,6 +263,7 @@ private fun FeedSearchResultRow(
     result: RemoteFeedSearchResult,
     isSubscribed: Boolean,
     isSubscribing: Boolean,
+    canSubscribe: Boolean,
     onPreview: () -> Unit,
     onSubscribe: () -> Unit,
 ) {
@@ -324,50 +330,52 @@ private fun FeedSearchResultRow(
             }
         }
 
-        Spacer(modifier = Modifier.width(12.dp))
+        if (canSubscribe) {
+            Spacer(modifier = Modifier.width(12.dp))
 
-        when {
-            isSubscribing -> {
-                Box(
-                    modifier = Modifier.size(48.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp),
-                    )
+            when {
+                isSubscribing -> {
+                    Box(
+                        modifier = Modifier.size(48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
-            }
 
-            isSubscribed -> {
-                Box(
-                    modifier = Modifier.size(48.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = stringResource(R.string.cd_subscribed),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp),
-                    )
+                isSubscribed -> {
+                    Box(
+                        modifier = Modifier.size(48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = stringResource(R.string.cd_subscribed),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                 }
-            }
 
-            else -> {
-                FilledTonalButton(
-                    onClick = onSubscribe,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("subscribe_feed_button"),
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_subscribe_button),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                else -> {
+                    FilledTonalButton(
+                        onClick = onSubscribe,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("subscribe_feed_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_subscribe_button),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
             }
         }

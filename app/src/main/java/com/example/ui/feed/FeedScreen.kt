@@ -41,11 +41,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.RssFeed
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +59,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -78,7 +79,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -97,9 +100,17 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.ArticleEntity
+import com.example.data.remote.RemoteFeedSearchResult
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import com.example.ui.components.ArticleDragController
+import com.example.ui.components.DraggedArticleOverlay
 import com.example.ui.components.RemoteArticleImage
+import com.example.ui.components.SavedDropFab
+import com.example.ui.components.dragToSaveSource
+import com.example.ui.components.rememberArticleDragController
+import com.example.ui.saved.SavedArticlesBottomSheet
+import com.example.ui.settings.AddSubscriptionBottomSheet
 import com.example.ui.util.DateHeaderFormatter
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -108,15 +119,21 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 fun FeedScreen(
     viewModel: FeedViewModel,
     onOpenArticle: (String) -> Unit,
-    onOpenSaved: () -> Unit,
+    onOpenSaved: () -> Unit = {},
     onOpenSettings: () -> Unit,
+    onPreviewFeed: (RemoteFeedSearchResult) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val searchUiState by viewModel.searchUiState.collectAsStateWithLifecycle()
+    val savedArticles by viewModel.savedArticles.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current
     val listState = rememberLazyListState()
     val pullState = rememberPullToRefreshState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val dragController = rememberArticleDragController()
+    var showSavedSheet by rememberSaveable { mutableStateOf(false) }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -203,18 +220,33 @@ fun FeedScreen(
 
     val backgroundColor = MaterialTheme.colorScheme.background
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = backgroundColor,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.padding(bottom = navBarBottom + 12.dp),
-            )
-        },
-    ) { _ ->
-        Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coordinates ->
+                dragController.rootOriginInRoot = coordinates.positionInRoot()
+            },
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = backgroundColor,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.padding(bottom = navBarBottom + 8.dp),
+                )
+            },
+            floatingActionButton = {
+                SavedDropFab(
+                    savedCount = uiState.savedCount,
+                    dragController = dragController,
+                    onClick = { showSavedSheet = true },
+                    modifier = Modifier.padding(bottom = navBarBottom),
+                )
+            },
+        ) { _ ->
+            Box(modifier = Modifier.fillMaxSize()) {
             PullToRefreshBox(
                 isRefreshing = uiState.isRefreshing,
                 onRefresh = {
@@ -225,7 +257,22 @@ fun FeedScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("feed_pull_refresh"),
-                indicator = {},
+                indicator = {
+                    if (!uiState.isInitialSyncPending &&
+                        (uiState.isRefreshing || pullState.distanceFraction > 0.05f)
+                    ) {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullState,
+                            isRefreshing = uiState.isRefreshing,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = (headerHeightDp - 16.dp).coerceAtLeast(statusBarTop + 48.dp))
+                                .testTag("feed_refresh_indicator"),
+                        )
+                    }
+                },
             ) {
                 when {
                     !uiState.hasLoadedInitialState ||
@@ -311,6 +358,22 @@ fun FeedScreen(
                                                 onOpenArticle(article.id)
                                             },
                                             onToggleSave = { viewModel.toggleSaved(article.id) },
+                                            dragController = dragController,
+                                            onDropToSave = { dropped ->
+                                                viewModel.saveArticle(dropped.id) { newlySaved ->
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.showSnackbar(
+                                                            context.getString(
+                                                                if (newlySaved) {
+                                                                    R.string.feed_saved_toast
+                                                                } else {
+                                                                    R.string.feed_already_saved_toast
+                                                                }
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            },
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                         if (index < uiState.articles.lastIndex) {
@@ -395,140 +458,67 @@ fun FeedScreen(
                         )
                     }
 
-                    val savedCount = uiState.savedCount
-                    val savedContentDescription = if (savedCount > 0) {
-                        stringResource(R.string.cd_saved_articles_count, savedCount)
-                    } else {
-                        stringResource(R.string.cd_saved_articles)
-                    }
-                    IconButton(
-                        onClick = onOpenSaved,
-                        modifier = Modifier
-                            .testTag("saved_folder_button")
-                            .semantics { contentDescription = savedContentDescription },
-                    ) {
-                        val iconTint = MaterialTheme.colorScheme.onSurfaceVariant
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Folder,
-                                contentDescription = null,
-                                tint = iconTint,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            if (savedCount > 0) {
-                                val badgeText = if (savedCount > 99) "99+" else savedCount.toString()
-                                val badgeFontSize = when {
-                                    savedCount > 99 -> 7.5.sp
-                                    savedCount >= 10 -> 9.sp
-                                    else -> 10.5.sp
-                                }
-                                Text(
-                                    text = badgeText,
-                                    color = iconTint,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = badgeFontSize,
-                                        lineHeight = badgeFontSize,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = if (savedCount >= 10) (-0.3).sp else 0.sp,
-                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    ),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .offset(y = 1.5.dp)
-                                        .testTag("saved_folder_badge"),
-                                )
-                            }
-                        }
-                    }
+                    val iconTint = MaterialTheme.colorScheme.onSurfaceVariant
 
-                    val totalArticles = uiState.articles.size
-                    val readArticles = remember(uiState.articles, uiState.sessionMarkedReadIds) {
-                        uiState.articles.count { article ->
-                            article.isRead ||
-                                (!article.isSaved && article.id in uiState.sessionMarkedReadIds)
-                        }
-                    }
-                    val readProgress = if (totalArticles > 0) {
-                        (readArticles.toFloat() / totalArticles.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    val animatedReadProgress by animateFloatAsState(
-                        targetValue = readProgress,
-                        label = "feed_read_progress",
-                    )
-                    val pullFraction = pullState.distanceFraction.coerceIn(0f, 1f)
-                    val isPulling = !uiState.isRefreshing && pullFraction > 0.05f
-                    val actionContentDescription = when {
-                        uiState.isRefreshing || isPulling -> stringResource(R.string.cd_refreshing)
-                        totalArticles > 0 -> stringResource(
-                            R.string.cd_read_progress_settings,
-                            readArticles,
-                            totalArticles,
+                    IconButton(
+                        onClick = viewModel::openSearchSheet,
+                        modifier = Modifier.testTag("feed_search_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = stringResource(R.string.cd_search_feeds),
+                            tint = iconTint,
+                            modifier = Modifier.size(24.dp),
                         )
-                        else -> stringResource(R.string.cd_settings)
                     }
 
                     IconButton(
                         onClick = onOpenSettings,
-                        modifier = Modifier
-                            .testTag("settings_button")
-                            .semantics { contentDescription = actionContentDescription },
+                        modifier = Modifier.testTag("settings_button"),
                     ) {
-                        when {
-                            uiState.isRefreshing -> {
-                                CircularProgressIndicator(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .testTag("feed_refresh_indicator"),
-                                )
-                            }
-
-                            isPulling -> {
-                                CircularProgressIndicator(
-                                    progress = { pullFraction },
-                                    color = MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .testTag("feed_pull_indicator"),
-                                )
-                            }
-
-                            totalArticles > 0 -> {
-                                CircularProgressIndicator(
-                                    progress = { animatedReadProgress },
-                                    color = MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                    strokeWidth = 2.75.dp,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .testTag("feed_read_progress_indicator"),
-                                )
-                            }
-
-                            else -> {
-                                Icon(
-                                    imageVector = Icons.Outlined.Settings,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.Outlined.AccountCircle,
+                            contentDescription = stringResource(R.string.cd_account_settings),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp),
+                        )
                     }
                 }
             }
         }
+        }
+
+        DraggedArticleOverlay(controller = dragController)
+    }
+
+    if (showSavedSheet) {
+        SavedArticlesBottomSheet(
+            articles = savedArticles,
+            onOpenArticle = onOpenArticle,
+            onToggleSave = viewModel::toggleSaved,
+            onDismiss = { showSavedSheet = false },
+        )
+    }
+
+    if (searchUiState.isVisible) {
+        AddSubscriptionBottomSheet(
+            query = searchUiState.query,
+            results = searchUiState.results,
+            isSearching = searchUiState.isSearching,
+            hasSearched = searchUiState.hasSearched,
+            errorMessage = searchUiState.errorMessage,
+            existingFeedUrls = searchUiState.existingFeedUrls,
+            subscribingFeedUrls = searchUiState.subscribingFeedUrls,
+            subscribedFeedUrls = searchUiState.subscribedFeedUrls,
+            onQueryChange = viewModel::onFeedSearchQueryChange,
+            onSearch = viewModel::searchFeeds,
+            onPreviewFeed = onPreviewFeed,
+            onSubscribe = viewModel::subscribeToFeed,
+            onDismiss = viewModel::dismissSearchSheet,
+            canSubscribe = uiState.isConfigured,
+            titleRes = R.string.feed_search_title,
+            hintRes = R.string.feed_search_hint,
+        )
     }
 }
 
@@ -539,11 +529,14 @@ internal fun SwipeableArticleRow(
     onOpen: () -> Unit,
     onToggleSave: () -> Unit,
     modifier: Modifier = Modifier,
+    dragController: ArticleDragController? = null,
+    onDropToSave: ((ArticleEntity) -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val currentOnToggleSave by rememberUpdatedState(onToggleSave)
+    val isBeingDraggedForSave = dragController?.draggingArticle?.id == article.id
 
     val offsetX = remember(article.id) { Animatable(0f) }
     var rowWidthPx by remember { mutableIntStateOf(0) }
@@ -610,9 +603,15 @@ internal fun SwipeableArticleRow(
         modifier = modifier
             .onSizeChanged { rowWidthPx = it.width }
             .testTag("article_card_${article.id}")
+            .dragToSaveSource(
+                article = article,
+                controller = dragController,
+                onDropArticle = onDropToSave,
+            )
             .draggable(
                 state = draggableState,
                 orientation = Orientation.Horizontal,
+                enabled = !isBeingDraggedForSave,
                 onDragStarted = {
                     isDragging = true
                     displayedIsSaved = article.isSaved

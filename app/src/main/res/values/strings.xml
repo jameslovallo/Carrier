@@ -9,6 +9,7 @@
 
     <!-- Content descriptions -->
     <string name="cd_settings">FreshRSS settings</string>
+    <string name="cd_account_settings">Account and settings</string>
     <string name="cd_read_progress_settings">FreshRSS settings, %1$d of %2$d articles read</string>
     <string name="cd_refreshing">Refreshing articles</string>
     <string name="cd_back">Back</string>
@@ -38,6 +39,15 @@
     <string name="saved_title">Saved</string>
     <string name="saved_empty_title">No saved articles</string>
     <string name="saved_empty_subtitle">Swipe right on an article to save it for later.</string>
+    <string name="saved_empty_subtitle_fab">Long-press and drag an article onto the folder button, or swipe right to save it for later.</string>
+    <string name="cd_close_saved">Close saved articles</string>
+    <string name="drag_drop_to_save">Drop to save for later</string>
+    <string name="feed_saved_toast">Saved for later</string>
+    <string name="feed_already_saved_toast">Already saved</string>
+    <plurals name="saved_sheet_count">
+        <item quantity="one">%1$d article</item>
+        <item quantity="other">%1$d articles</item>
+    </plurals>
     <string name="feed_sync_error">Sync failed: %1$s</string>
     <string name="feed_read_time_just_now">Just now</string>
     <string name="feed_read_time_mins">%1$dm ago</string>
@@ -76,6 +86,8 @@
     <string name="cd_subscribed">Subscribed</string>
     <string name="settings_add_subscription_title">Add subscription</string>
     <string name="settings_add_subscription_hint">Search by topic or paste a website or RSS feed URL.</string>
+    <string name="feed_search_title">Search topics &amp; feeds</string>
+    <string name="feed_search_hint">Search by topic or paste a website or RSS feed URL. Tap any feed to preview it.</string>
     <string name="settings_feed_search_placeholder">Search or enter URL</string>
     <string name="settings_feed_searching">Finding feeds…</string>
     <string name="settings_feed_search_empty">No matching feeds found.</string>
