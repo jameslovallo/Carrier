@@ -65,6 +65,8 @@ import com.example.ai.SpeechState
 import com.example.data.parser.ArticleBlock
 import com.example.ui.components.RemoteArticleImage
 import com.example.ui.util.DateHeaderFormatter
+import com.example.ui.util.systemBottomInset
+import com.example.ui.util.systemTopInset
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,8 +94,8 @@ fun ArticleReaderScreen(
         viewModel.toggleReadAloud()
     }
 
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val statusBarTop = systemTopInset()
+    val navBarBottom = systemBottomInset()
     val backgroundColor = MaterialTheme.colorScheme.background
 
     // Stop playback and MediaSession immediately as soon as the user swipes away from Play mode.

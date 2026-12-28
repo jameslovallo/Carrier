@@ -259,7 +259,7 @@ internal fun AddSubscriptionBottomSheet(
 }
 
 @Composable
-private fun FeedSearchResultRow(
+internal fun FeedSearchResultRow(
     result: RemoteFeedSearchResult,
     isSubscribed: Boolean,
     isSubscribing: Boolean,

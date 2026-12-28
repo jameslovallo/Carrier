@@ -86,6 +86,8 @@ import com.example.R
 import com.example.data.remote.RemoteFeedSearchResult
 import com.example.data.remote.RemoteSubscription
 import com.example.data.remote.isGoogleNewsUrl
+import com.example.ui.util.systemBottomInset
+import com.example.ui.util.systemTopInset
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
@@ -93,6 +95,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     onSyncSuccess: () -> Unit,
+    onOpenSearch: () -> Unit = {},
     onPreviewFeed: (RemoteFeedSearchResult) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -101,8 +104,14 @@ fun SettingsScreen(
     var showLogoutDialog by remember { mutableStateOf(false) }
     var pendingUnsubscribe by remember { mutableStateOf<RemoteSubscription?>(null) }
 
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val statusBarTop = systemTopInset()
+    val navBarBottom = systemBottomInset()
+
+    LaunchedEffect(uiState.isAuthenticated) {
+        if (uiState.isAuthenticated) {
+            viewModel.loadSubscriptions()
+        }
+    }
 
     LaunchedEffect(uiState.shouldNavigateBackAfterLogin) {
         if (uiState.shouldNavigateBackAfterLogin) {
@@ -181,7 +190,7 @@ fun SettingsScreen(
                         isLoading = uiState.isLoadingSubscriptions,
                         errorMessage = uiState.subscriptionsError,
                         removingIds = uiState.removingSubscriptionIds,
-                        onAdd = viewModel::openAddSubscriptionSheet,
+                        onAdd = onOpenSearch,
                         onRetry = viewModel::loadSubscriptions,
                         onRemove = { pendingUnsubscribe = it },
                     )

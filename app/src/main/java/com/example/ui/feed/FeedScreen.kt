@@ -110,8 +110,9 @@ import com.example.ui.components.SavedDropFab
 import com.example.ui.components.dragToSaveSource
 import com.example.ui.components.rememberArticleDragController
 import com.example.ui.saved.SavedArticlesBottomSheet
-import com.example.ui.settings.AddSubscriptionBottomSheet
 import com.example.ui.util.DateHeaderFormatter
+import com.example.ui.util.systemBottomInset
+import com.example.ui.util.systemTopInset
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -120,11 +121,11 @@ fun FeedScreen(
     viewModel: FeedViewModel,
     onOpenArticle: (String) -> Unit,
     onOpenSaved: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onPreviewFeed: (RemoteFeedSearchResult) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val searchUiState by viewModel.searchUiState.collectAsStateWithLifecycle()
     val savedArticles by viewModel.savedArticles.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -135,8 +136,8 @@ fun FeedScreen(
     val dragController = rememberArticleDragController()
     var showSavedSheet by rememberSaveable { mutableStateOf(false) }
 
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val statusBarTop = systemTopInset()
+    val navBarBottom = systemBottomInset()
 
     var headerHeightPx by rememberSaveable { mutableIntStateOf(0) }
     val headerHeightDp = with(density) { headerHeightPx.toDp() }.coerceAtLeast(statusBarTop + 76.dp)
@@ -461,7 +462,7 @@ fun FeedScreen(
                     val iconTint = MaterialTheme.colorScheme.onSurfaceVariant
 
                     IconButton(
-                        onClick = viewModel::openSearchSheet,
+                        onClick = onOpenSearch,
                         modifier = Modifier.testTag("feed_search_button"),
                     ) {
                         Icon(
@@ -497,27 +498,6 @@ fun FeedScreen(
             onOpenArticle = onOpenArticle,
             onToggleSave = viewModel::toggleSaved,
             onDismiss = { showSavedSheet = false },
-        )
-    }
-
-    if (searchUiState.isVisible) {
-        AddSubscriptionBottomSheet(
-            query = searchUiState.query,
-            results = searchUiState.results,
-            isSearching = searchUiState.isSearching,
-            hasSearched = searchUiState.hasSearched,
-            errorMessage = searchUiState.errorMessage,
-            existingFeedUrls = searchUiState.existingFeedUrls,
-            subscribingFeedUrls = searchUiState.subscribingFeedUrls,
-            subscribedFeedUrls = searchUiState.subscribedFeedUrls,
-            onQueryChange = viewModel::onFeedSearchQueryChange,
-            onSearch = viewModel::searchFeeds,
-            onPreviewFeed = onPreviewFeed,
-            onSubscribe = viewModel::subscribeToFeed,
-            onDismiss = viewModel::dismissSearchSheet,
-            canSubscribe = uiState.isConfigured,
-            titleRes = R.string.feed_search_title,
-            hintRes = R.string.feed_search_hint,
         )
     }
 }

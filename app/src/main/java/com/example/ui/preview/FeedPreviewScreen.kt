@@ -63,6 +63,8 @@ import com.example.ui.feed.SwipeableArticleRow
 import com.example.ui.saved.SavedArticlesBottomSheet
 import com.example.ui.settings.RemoteSiteIcon
 import com.example.ui.settings.bundledIconResForFeed
+import com.example.ui.util.systemBottomInset
+import com.example.ui.util.systemTopInset
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -80,8 +82,8 @@ fun FeedPreviewScreen(
     val dragController = rememberArticleDragController()
     var showSavedSheet by rememberSaveable { mutableStateOf(false) }
 
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val statusBarTop = systemTopInset()
+    val navBarBottom = systemBottomInset()
 
     val displayHost = remember(uiState.siteUrl, uiState.feedUrl) {
         val raw = uiState.siteUrl?.takeIf { it.isNotBlank() } ?: uiState.feedUrl

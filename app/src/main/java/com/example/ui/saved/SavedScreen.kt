@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.feed.SwipeableArticleRow
+import com.example.ui.util.systemBottomInset
+import com.example.ui.util.systemTopInset
 
 @Composable
 fun SavedScreen(
@@ -58,8 +60,8 @@ fun SavedScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val density = LocalDensity.current
 
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val statusBarTop = systemTopInset()
+    val navBarBottom = systemBottomInset()
     val backgroundColor = MaterialTheme.colorScheme.background
 
     var headerHeightPx by remember { mutableIntStateOf(0) }

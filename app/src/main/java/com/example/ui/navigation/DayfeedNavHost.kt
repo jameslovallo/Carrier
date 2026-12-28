@@ -25,11 +25,14 @@ import com.example.ui.reader.ArticleReaderScreen
 import com.example.ui.reader.ArticleReaderViewModel
 import com.example.ui.saved.SavedScreen
 import com.example.ui.saved.SavedViewModel
+import com.example.ui.search.FeedSearchScreen
+import com.example.ui.search.FeedSearchViewModel
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 
 const val ROUTE_FEED = "feed"
 const val ROUTE_SAVED = "saved"
+const val ROUTE_SEARCH = "search"
 const val ROUTE_SETTINGS = "settings"
 const val ROUTE_FEED_PREVIEW = "feed_preview"
 const val ROUTE_ARTICLE = "article"
@@ -83,9 +86,23 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                 onOpenSaved = {
                     navController.navigate(ROUTE_SAVED)
                 },
+                onOpenSearch = {
+                    navController.navigate(ROUTE_SEARCH)
+                },
                 onOpenSettings = {
                     navController.navigate(ROUTE_SETTINGS)
                 },
+                onPreviewFeed = navigateToFeedPreview,
+            )
+        }
+
+        composable(ROUTE_SEARCH) {
+            val searchViewModel: FeedSearchViewModel = viewModel(
+                factory = FeedSearchViewModel.Factory(appContainer.repository)
+            )
+            FeedSearchScreen(
+                viewModel = searchViewModel,
+                onBack = { navController.popBackStack() },
                 onPreviewFeed = navigateToFeedPreview,
             )
         }
@@ -112,6 +129,9 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                 onBack = { navController.popBackStack() },
                 onSyncSuccess = {
                     navController.popBackStack()
+                },
+                onOpenSearch = {
+                    navController.navigate(ROUTE_SEARCH)
                 },
                 onPreviewFeed = navigateToFeedPreview,
             )
