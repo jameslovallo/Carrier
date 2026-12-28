@@ -18,6 +18,8 @@ import com.example.AppContainer
 import com.example.ai.ArticleSpeechController
 import com.example.ui.feed.FeedScreen
 import com.example.ui.feed.FeedViewModel
+import com.example.ui.preview.FeedPreviewScreen
+import com.example.ui.preview.FeedPreviewViewModel
 import com.example.ui.reader.ArticleReaderScreen
 import com.example.ui.reader.ArticleReaderViewModel
 import com.example.ui.saved.SavedScreen
@@ -28,8 +30,13 @@ import com.example.ui.settings.SettingsViewModel
 const val ROUTE_FEED = "feed"
 const val ROUTE_SAVED = "saved"
 const val ROUTE_SETTINGS = "settings"
+const val ROUTE_FEED_PREVIEW = "feed_preview"
 const val ROUTE_ARTICLE = "article"
 private const val ARG_ARTICLE_ID = "articleId"
+private const val ARG_FEED_URL = "feedUrl"
+private const val ARG_FEED_TITLE = "feedTitle"
+private const val ARG_SITE_URL = "siteUrl"
+private const val ARG_ICON_URL = "iconUrl"
 
 @Composable
 fun DayfeedNavHost(appContainer: AppContainer) {
@@ -95,6 +102,57 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                 onSyncSuccess = {
                     navController.popBackStack()
                 },
+                onPreviewFeed = { result ->
+                    val feedUrl = Uri.encode(result.feedUrl)
+                    val title = Uri.encode(result.title)
+                    val siteUrl = Uri.encode(result.siteUrl.orEmpty())
+                    val iconUrl = Uri.encode(result.iconUrl.orEmpty())
+                    navController.navigate(
+                        "$ROUTE_FEED_PREVIEW?$ARG_FEED_URL=$feedUrl&$ARG_FEED_TITLE=$title&$ARG_SITE_URL=$siteUrl&$ARG_ICON_URL=$iconUrl"
+                    )
+                },
+            )
+        }
+
+        composable(
+            route = "$ROUTE_FEED_PREVIEW?$ARG_FEED_URL={$ARG_FEED_URL}&$ARG_FEED_TITLE={$ARG_FEED_TITLE}&$ARG_SITE_URL={$ARG_SITE_URL}&$ARG_ICON_URL={$ARG_ICON_URL}",
+            arguments = listOf(
+                navArgument(ARG_FEED_URL) { type = NavType.StringType; defaultValue = "" },
+                navArgument(ARG_FEED_TITLE) { type = NavType.StringType; defaultValue = "" },
+                navArgument(ARG_SITE_URL) { type = NavType.StringType; defaultValue = "" },
+                navArgument(ARG_ICON_URL) { type = NavType.StringType; defaultValue = "" },
+            ),
+        ) { backStackEntry ->
+            val feedUrl = remember(backStackEntry) {
+                decodeNavArg(backStackEntry.arguments?.getString(ARG_FEED_URL).orEmpty())
+            }
+            val feedTitle = remember(backStackEntry) {
+                backStackEntry.arguments?.getString(ARG_FEED_TITLE).orEmpty()
+            }
+            val siteUrl = remember(backStackEntry) {
+                decodeNavArg(backStackEntry.arguments?.getString(ARG_SITE_URL).orEmpty())
+                    .takeIf { it.isNotBlank() }
+            }
+            val iconUrl = remember(backStackEntry) {
+                decodeNavArg(backStackEntry.arguments?.getString(ARG_ICON_URL).orEmpty())
+                    .takeIf { it.isNotBlank() }
+            }
+            val previewViewModel: FeedPreviewViewModel = viewModel(
+                key = feedUrl,
+                factory = FeedPreviewViewModel.Factory(
+                    feedUrl = feedUrl,
+                    feedTitle = feedTitle,
+                    siteUrl = siteUrl,
+                    iconUrl = iconUrl,
+                    repository = appContainer.repository,
+                ),
+            )
+            FeedPreviewScreen(
+                viewModel = previewViewModel,
+                onBack = { navController.popBackStack() },
+                onOpenArticle = { id ->
+                    navController.navigate("$ROUTE_ARTICLE/${Uri.encode(id)}")
+                },
             )
         }
 
@@ -118,5 +176,20 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                 onBack = { navController.popBackStack() },
             )
         }
+    }
+}
+
+private fun decodeNavArg(raw: String): String {
+    if (raw.startsWith("http://", ignoreCase = true) ||
+        raw.startsWith("https://", ignoreCase = true)
+    ) {
+        return raw
+    }
+    return if (raw.startsWith("http%3A", ignoreCase = true) ||
+        raw.startsWith("https%3A", ignoreCase = true)
+    ) {
+        Uri.decode(raw)
+    } else {
+        raw
     }
 }

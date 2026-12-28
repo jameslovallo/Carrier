@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.data.parser.ArticleContentParser
 import java.util.concurrent.ConcurrentHashMap
 
 private val failedArticleImageUrls: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -46,7 +47,11 @@ fun RemoteArticleImage(
     fillNaturalHeight: Boolean = false,
     animateIn: Boolean = true,
 ) {
-    val cleanUrl = imageUrl?.trim().orEmpty()
+    val cleanUrl = remember(imageUrl) {
+        imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+            .orEmpty()
+    }
     if (cleanUrl.isEmpty()) return
 
     val context = LocalContext.current
@@ -86,7 +91,7 @@ fun RemoteArticleImage(
             model = remember(cleanUrl, animateIn, context) {
                 ImageRequest.Builder(context)
                     .data(cleanUrl)
-                    .size(1200, 750)
+                    .size(1920, 1200)
                     .crossfade(animateIn)
                     .build()
             },

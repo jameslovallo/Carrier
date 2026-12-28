@@ -835,7 +835,7 @@ class ArticleContentParser(
             val safeBase = if (FreshRssClient.isSafeWebUrl(baseUrl)) baseUrl else "https://localhost/"
             val doc = Jsoup.parse(html, safeBase)
 
-            extractMetaHeroImage(doc)?.let { return it }
+            extractMetaHeroImage(doc)?.let { return upgradeThumbnailUrl(it) }
 
             // Strip clearly non-article containers before scanning body images.
             doc.select("nav, footer, aside, script, style, noscript, [aria-hidden=true]").remove()
@@ -850,20 +850,20 @@ class ArticleContentParser(
                             ?: pickLargestFromSrcset(it.attr("srcset"), it.baseUri())
                     }
                     .firstOrNull { isCandidateContentImage(it) }
-                if (sourceUrl != null) return sourceUrl
+                if (sourceUrl != null) return upgradeThumbnailUrl(sourceUrl)
             }
 
             for (img in doc.select("img")) {
                 if (isTinyImageElement(img, minWidth = 120, minHeight = 80)) continue
                 val candidate = sequenceOf(
-                    resolveCandidateUrl(img.attr("src"), img.baseUri()),
-                    resolveCandidateUrl(img.attr("data-src"), img.baseUri()),
-                    resolveCandidateUrl(img.attr("data-lazy-src"), img.baseUri()),
-                    resolveCandidateUrl(img.attr("data-original"), img.baseUri()),
                     pickLargestFromSrcset(img.attr("data-srcset"), img.baseUri()),
                     pickLargestFromSrcset(img.attr("srcset"), img.baseUri()),
+                    resolveCandidateUrl(img.attr("data-original"), img.baseUri()),
+                    resolveCandidateUrl(img.attr("data-lazy-src"), img.baseUri()),
+                    resolveCandidateUrl(img.attr("data-src"), img.baseUri()),
+                    resolveCandidateUrl(img.attr("src"), img.baseUri()),
                 ).firstOrNull { it != null && isCandidateContentImage(it) }
-                if (candidate != null) return candidate
+                if (candidate != null) return upgradeThumbnailUrl(candidate)
             }
 
             return null
@@ -886,14 +886,14 @@ class ArticleContentParser(
                 for (element in doc.select(selector)) {
                     val resolved = resolveCandidateUrl(element.attr(attr), baseUri)
                     if (resolved != null && isCandidateContentImage(resolved)) {
-                        return resolved
+                        return upgradeThumbnailUrl(resolved)
                     }
                 }
             }
 
             for (script in doc.select("script[type=application/ld+json]")) {
                 val rawJson = script.data().ifBlank { script.html() }
-                extractJsonLdImageUrl(rawJson, baseUri)?.let { return it }
+                extractJsonLdImageUrl(rawJson, baseUri)?.let { return upgradeThumbnailUrl(it) }
             }
 
             return null
@@ -992,6 +992,70 @@ class ArticleContentParser(
                 .maxByOrNull { it.second }
                 ?.first
         }
+
+        private val RESIZE_PARAM_NAMES = setOf("resize", "fit", "w", "h", "crop", "zoom", "quality")
+        private val PHOTON_HOST_REGEX = Regex("""^(?:i|s)\d+\.wp\.com$""")
+        private val WP_DIMENSION_SUFFIX_REGEX = Regex("""-(\d{2,4})x(\d{2,4})(?=\.[a-z]{3,4}(?:\?|$))""", RegexOption.IGNORE_CASE)
+        private val CDN_PATH_WIDTH_REGEX = Regex("""/(?:w|width)_(\d{2,4})(?:[_,/])|/(\d{2,4})x(\d{2,4})/""", RegexOption.IGNORE_CASE)
+
+        /**
+         * Strips downscaling query parameters from Jetpack Photon (`i0.wp.com`) and WordPress
+         * upload CDN URLs so thumbnails load at the full original resolution.
+         */
+        fun upgradeThumbnailUrl(url: String): String {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) return trimmed
+            val parsed = trimmed.toHttpUrlOrNull() ?: return trimmed
+            val host = parsed.host.lowercase()
+            val isPhotonOrWp = PHOTON_HOST_REGEX.matches(host) ||
+                host.endsWith(".wp.com") ||
+                parsed.encodedPath.contains("/wp-content/", ignoreCase = true)
+            if (!isPhotonOrWp) return trimmed
+
+            val paramNames = parsed.queryParameterNames
+            if (paramNames.none { it.lowercase() in RESIZE_PARAM_NAMES }) return trimmed
+
+            val builder = parsed.newBuilder()
+            for (name in paramNames) {
+                if (name.lowercase() in RESIZE_PARAM_NAMES) {
+                    builder.removeAllQueryParameters(name)
+                }
+            }
+            return builder.build().toString()
+        }
+
+        /**
+         * Returns true when a thumbnail URL explicitly requests a small image (<= 550 px wide)
+         * via resize/fit/width query parameters, WordPress dimension suffixes, or CDN path segments.
+         */
+        fun isLikelyLowResThumbnail(url: String): Boolean {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) return false
+            val parsed = trimmed.toHttpUrlOrNull() ?: return false
+
+            for (name in listOf("w", "width", "max-width")) {
+                val width = parsed.queryParameter(name)?.toIntOrNull()
+                if (width != null && width in 1..LOW_RES_WIDTH_THRESHOLD) return true
+            }
+            for (name in listOf("resize", "fit")) {
+                val raw = parsed.queryParameter(name) ?: continue
+                val width = raw.substringBefore(',').trim().toIntOrNull()
+                if (width != null && width in 1..LOW_RES_WIDTH_THRESHOLD) return true
+            }
+
+            val path = parsed.encodedPath
+            WP_DIMENSION_SUFFIX_REGEX.find(path)?.let { match ->
+                val width = match.groupValues[1].toIntOrNull()
+                if (width != null && width in 1..LOW_RES_WIDTH_THRESHOLD) return true
+            }
+            CDN_PATH_WIDTH_REGEX.find(path)?.let { match ->
+                val width = match.groupValues[1].ifBlank { match.groupValues[2] }.toIntOrNull()
+                if (width != null && width in 1..LOW_RES_WIDTH_THRESHOLD) return true
+            }
+            return false
+        }
+
+        private const val LOW_RES_WIDTH_THRESHOLD = 550
 
         fun defaultParserClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)

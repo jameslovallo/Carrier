@@ -83,6 +83,7 @@ import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import com.example.R
+import com.example.data.remote.RemoteFeedSearchResult
 import com.example.data.remote.RemoteSubscription
 import com.example.data.remote.isGoogleNewsUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -92,6 +93,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     onSyncSuccess: () -> Unit,
+    onPreviewFeed: (RemoteFeedSearchResult) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
@@ -273,6 +275,7 @@ fun SettingsScreen(
             subscribedFeedUrls = uiState.subscribedFeedUrls,
             onQueryChange = viewModel::onFeedSearchQueryChange,
             onSearch = viewModel::searchFeeds,
+            onPreviewFeed = onPreviewFeed,
             onSubscribe = viewModel::subscribeToFeed,
             onDismiss = viewModel::dismissAddSubscriptionSheet,
         )

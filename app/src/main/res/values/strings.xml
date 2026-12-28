@@ -81,6 +81,12 @@
     <string name="settings_feed_search_empty">No matching feeds found.</string>
     <string name="settings_subscribe_button">Subscribe</string>
 
+    <!-- Feed Preview -->
+    <string name="preview_subtitle">Preview · %1$s</string>
+    <string name="preview_loading">Loading latest articles…</string>
+    <string name="preview_empty">No recent articles found in this feed.</string>
+    <string name="preview_local_save_note">Swipe right on any article to save it for later on this device.</string>
+
     <!-- Article Reader -->
     <string name="reader_loading">Loading full article…</string>
     <string name="reader_read_aloud">Read</string>

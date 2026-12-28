@@ -19,5 +19,6 @@ data class ArticleEntity(
     val isSaved: Boolean = false,
     val pendingReadSync: Boolean = false,
     val pendingSaveSync: Boolean = false,
+    val isLocalOnly: Boolean = false,
     val updatedAtMillis: Long = System.currentTimeMillis(),
 )

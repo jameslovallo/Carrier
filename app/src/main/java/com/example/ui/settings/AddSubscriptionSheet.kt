@@ -1,5 +1,6 @@
 package com.example.ui.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +67,7 @@ internal fun AddSubscriptionBottomSheet(
     subscribedFeedUrls: Set<String>,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
+    onPreviewFeed: (RemoteFeedSearchResult) -> Unit,
     onSubscribe: (RemoteFeedSearchResult) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -219,6 +221,7 @@ internal fun AddSubscriptionBottomSheet(
                                 result = result,
                                 isSubscribed = isAlreadySubscribed,
                                 isSubscribing = isSubscribing,
+                                onPreview = { onPreviewFeed(result) },
                                 onSubscribe = { onSubscribe(result) },
                             )
                             if (index < results.lastIndex) {
@@ -255,6 +258,7 @@ private fun FeedSearchResultRow(
     result: RemoteFeedSearchResult,
     isSubscribed: Boolean,
     isSubscribing: Boolean,
+    onPreview: () -> Unit,
     onSubscribe: () -> Unit,
 ) {
     val displayUrl = remember(result.feedUrl) {
@@ -271,6 +275,7 @@ private fun FeedSearchResultRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onPreview)
             .padding(horizontal = 24.dp, vertical = 12.dp)
             .testTag("feed_result_${result.feedUrl}"),
         verticalAlignment = Alignment.CenterVertically,

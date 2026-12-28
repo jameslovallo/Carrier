@@ -673,13 +673,17 @@ class FreshRssClient(
 
     private fun GReaderItem.extractBestImageUrl(html: String, baseUrl: String): String? {
         // 1. Visual URL (provided by FreshRSS for some feeds)
-        visual?.url
+        val visualCandidate = visual?.url
             ?.let { ArticleContentParser.resolveCandidateUrl(it, baseUrl) }
             ?.takeIf { ArticleContentParser.isCandidateContentImage(it) }
-            ?.let { return it }
+            ?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+
+        if (visualCandidate != null && !ArticleContentParser.isLikelyLowResThumbnail(visualCandidate)) {
+            return visualCandidate
+        }
 
         // 2. Image enclosure
-        enclosure.firstOrNull { enc ->
+        val enclosureCandidate = enclosure.firstOrNull { enc ->
             val resolved = ArticleContentParser.resolveCandidateUrl(enc.href, baseUrl) ?: return@firstOrNull false
             val isImageType = enc.type?.startsWith("image/") == true
             val isImageExt = resolved.substringBefore('?').lowercase().let { path ->
@@ -687,10 +691,24 @@ class FreshRssClient(
                     path.endsWith(".png") || path.endsWith(".webp") || path.endsWith(".avif")
             }
             (isImageType || isImageExt) && ArticleContentParser.isCandidateContentImage(resolved)
-        }?.href?.let { return ArticleContentParser.resolveCandidateUrl(it, baseUrl) }
+        }?.href
+            ?.let { ArticleContentParser.resolveCandidateUrl(it, baseUrl) }
+            ?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+
+        if (enclosureCandidate != null && !ArticleContentParser.isLikelyLowResThumbnail(enclosureCandidate)) {
+            return enclosureCandidate
+        }
 
         // 3. Meta tags, JSON-LD, <picture>/<source srcset>, and lazy-loaded <img> inside feed HTML
-        return ArticleContentParser.extractHeroImageFromHtml(html, baseUrl)
+        val htmlCandidate = ArticleContentParser.extractHeroImageFromHtml(html, baseUrl)
+            ?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+
+        return when {
+            htmlCandidate != null && !ArticleContentParser.isLikelyLowResThumbnail(htmlCandidate) -> htmlCandidate
+            htmlCandidate != null -> htmlCandidate
+            visualCandidate != null -> visualCandidate
+            else -> enclosureCandidate
+        }
     }
 
     companion object {

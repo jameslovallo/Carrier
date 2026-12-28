@@ -7,6 +7,7 @@ import com.example.data.local.FreshRssCredentials
 import com.example.data.parser.ArticleBlock
 import com.example.data.parser.ArticleContentParser
 import com.example.data.remote.FeedDiscoveryClient
+import com.example.data.remote.FeedPreviewClient
 import com.example.data.remote.FreshRssAuthException
 import com.example.data.remote.FreshRssClient
 import com.example.data.remote.RemoteFeedSearchResult
@@ -49,6 +50,7 @@ class ArticleRepository(
     private val freshRssClient: FreshRssClient,
     private val contentParser: ArticleContentParser,
     private val feedDiscoveryClient: FeedDiscoveryClient = FeedDiscoveryClient(),
+    private val feedPreviewClient: FeedPreviewClient = FeedPreviewClient(),
 ) {
     private val syncMutex = Mutex()
     private val enrichSemaphore = Semaphore(4)
@@ -90,7 +92,38 @@ class ArticleRepository(
 
     fun observeSavedCount(): Flow<Int> = articleDao.observeSavedCount()
 
+    fun observeSavedIds(): Flow<Set<String>> = articleDao.observeSavedIds().map { it.toSet() }
+
     fun observeArticle(id: String): Flow<ArticleEntity?> = articleDao.observeArticle(id)
+
+    suspend fun previewFeed(
+        feedUrl: String,
+        fallbackPublisher: String,
+    ): Result<List<ArticleEntity>> {
+        return runCatching {
+            feedPreviewClient.fetchPreviewArticles(
+                feedUrl = feedUrl,
+                fallbackPublisher = fallbackPublisher,
+            )
+        }
+    }
+
+    suspend fun ensurePreviewArticleInDb(article: ArticleEntity): ArticleEntity {
+        val localCandidate = article.copy(
+            isLocalOnly = true,
+            pendingReadSync = false,
+            pendingSaveSync = false,
+        )
+        articleDao.insertArticleIfMissing(localCandidate)
+        return articleDao.getArticle(localCandidate.id) ?: localCandidate
+    }
+
+    suspend fun toggleSavedPreviewArticle(article: ArticleEntity): Boolean {
+        val stored = ensurePreviewArticleInDb(article)
+        val targetSaved = !stored.isSaved
+        articleDao.setSaved(id = stored.id, isSaved = targetSaved, pendingSync = false)
+        return targetSaved
+    }
 
     suspend fun getCredentials(): FreshRssCredentials = credentialStore.getCredentials()
 
@@ -242,11 +275,20 @@ class ArticleRepository(
             val merged = remoteItems.map { remote ->
                 val existing = existingById[remote.id]
                 if (existing != null) {
+                    val remoteImage = remote.imageUrl?.takeIf { it.isNotBlank() }
+                        ?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+                    val existingImage = existing.imageUrl?.takeIf { it.isNotBlank() }
+                        ?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+                    val mergedImage = when {
+                        remoteImage != null && !ArticleContentParser.isLikelyLowResThumbnail(remoteImage) -> remoteImage
+                        existingImage != null && !ArticleContentParser.isLikelyLowResThumbnail(existingImage) -> existingImage
+                        else -> remoteImage ?: existingImage
+                    }
                     ArticleEntity(
                         id = remote.id,
                         title = remote.title,
                         url = remote.url,
-                        imageUrl = remote.imageUrl?.takeIf { it.isNotBlank() } ?: existing.imageUrl?.takeIf { it.isNotBlank() },
+                        imageUrl = mergedImage,
                         publisher = remote.publisher,
                         publishedAtMillis = remote.publishedAtMillis,
                         rawContentHtml = remote.rawContentHtml.ifBlank { existing.rawContentHtml },
@@ -308,6 +350,12 @@ class ArticleRepository(
 
     suspend fun markRead(id: String) {
         val existing = articleDao.getArticle(id) ?: return
+        if (existing.isLocalOnly) {
+            if (!existing.isRead) {
+                articleDao.markRead(id = id, pendingSync = false)
+            }
+            return
+        }
         if (existing.isRead) return
         keepInSession(id)
         val creds = credentialStore.getCredentials()
@@ -333,6 +381,10 @@ class ArticleRepository(
     suspend fun toggleSaved(id: String): Boolean {
         val existing = articleDao.getArticle(id) ?: return false
         val targetSaved = !existing.isSaved
+        if (existing.isLocalOnly) {
+            articleDao.setSaved(id = id, isSaved = targetSaved, pendingSync = false)
+            return targetSaved
+        }
         val creds = credentialStore.getCredentials()
         articleDao.setSaved(id = id, isSaved = targetSaved, pendingSync = creds.isConfigured)
 
@@ -363,9 +415,12 @@ class ArticleRepository(
 
         val cached = contentParser.deserializeCached(article.parsedContentJson)
         if (cached != null && !article.parsedPlainText.isNullOrBlank()) {
-            val heroImageUrl = cached.second ?: article.imageUrl
-            val updatedArticle = if (article.imageUrl.isNullOrBlank() && !heroImageUrl.isNullOrBlank()) {
-                articleDao.updateImageUrl(article.id, heroImageUrl)
+            val cachedHero = cached.second?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+            val currentHero = article.imageUrl?.takeIf { it.isNotBlank() }
+                ?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+            val heroImageUrl = selectHigherQualityImage(currentHero, cachedHero)
+            val updatedArticle = if (heroImageUrl != null && heroImageUrl != article.imageUrl) {
+                articleDao.upgradeImageUrl(article.id, heroImageUrl)
                 article.copy(imageUrl = heroImageUrl)
             } else {
                 article
@@ -384,9 +439,12 @@ class ArticleRepository(
             fallbackHtml = article.rawContentHtml,
             existingHeroImageUrl = article.imageUrl,
         )
-        val bestHero = parsed.heroImageUrl ?: article.imageUrl
-        val updatedArticle = if (article.imageUrl.isNullOrBlank() && !bestHero.isNullOrBlank()) {
-            articleDao.updateImageUrl(article.id, bestHero)
+        val parsedHero = parsed.heroImageUrl?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+        val currentHero = article.imageUrl?.takeIf { it.isNotBlank() }
+            ?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+        val bestHero = selectHigherQualityImage(currentHero, parsedHero)
+        val updatedArticle = if (bestHero != null && bestHero != article.imageUrl) {
+            articleDao.upgradeImageUrl(article.id, bestHero)
             article.copy(imageUrl = bestHero)
         } else {
             article
@@ -407,11 +465,18 @@ class ArticleRepository(
     }
 
     /**
-     * Backfills missing article thumbnail URLs by first re-scanning stored feed HTML (no network)
-     * and then fetching only the article `<head>` metadata with bounded concurrency.
+     * Backfills missing or low-resolution article thumbnail URLs by upgrading Photon/WordPress URLs
+     * directly, re-scanning stored feed HTML (no network), and then fetching article `<head>`
+     * metadata with bounded concurrency.
      */
     suspend fun enrichMissingImages(limit: Int = 30) {
         val candidates = articleDao.getArticlesMissingImages(limit)
+            .filter { article ->
+                val url = article.imageUrl?.trim().orEmpty()
+                url.isEmpty() ||
+                    ArticleContentParser.upgradeThumbnailUrl(url) != url ||
+                    ArticleContentParser.isLikelyLowResThumbnail(url)
+            }
             .filter { attemptedImageLookupIds.add(it.id) }
         if (candidates.isEmpty()) return
 
@@ -419,16 +484,33 @@ class ArticleRepository(
             for (article in candidates) {
                 launch {
                     try {
+                        val existingUrl = article.imageUrl?.trim().orEmpty()
+                        val upgradedExisting = existingUrl.takeIf { it.isNotEmpty() }
+                            ?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+                        if (upgradedExisting != null &&
+                            upgradedExisting != existingUrl &&
+                            !ArticleContentParser.isLikelyLowResThumbnail(upgradedExisting)
+                        ) {
+                            articleDao.upgradeImageUrl(article.id, upgradedExisting)
+                            return@launch
+                        }
+
                         val fromFeedHtml = ArticleContentParser.extractHeroImageFromHtml(
                             html = article.rawContentHtml,
                             baseUrl = article.url,
-                        )
-                        val resolvedImage = fromFeedHtml
-                            ?: enrichSemaphore.withPermit {
+                        )?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+
+                        val resolvedImage = when {
+                            fromFeedHtml != null && !ArticleContentParser.isLikelyLowResThumbnail(fromFeedHtml) ->
+                                fromFeedHtml
+                            else -> enrichSemaphore.withPermit {
                                 contentParser.fetchHeroImageUrl(article.url)
-                            }
-                        if (!resolvedImage.isNullOrBlank()) {
-                            articleDao.updateImageUrl(article.id, resolvedImage)
+                                    ?.let { ArticleContentParser.upgradeThumbnailUrl(it) }
+                            } ?: fromFeedHtml
+                        }
+                        val best = selectHigherQualityImage(upgradedExisting, resolvedImage)
+                        if (best != null && best != existingUrl) {
+                            articleDao.upgradeImageUrl(article.id, best)
                         }
                     } catch (e: CancellationException) {
                         attemptedImageLookupIds.remove(article.id)
@@ -438,6 +520,18 @@ class ArticleRepository(
                     }
                 }
             }
+        }
+    }
+
+    private fun selectHigherQualityImage(existingUrl: String?, candidateUrl: String?): String? {
+        val current = existingUrl?.takeIf { it.isNotBlank() }
+        val candidate = candidateUrl?.takeIf { it.isNotBlank() }
+        return when {
+            candidate == null -> current
+            current == null -> candidate
+            ArticleContentParser.isLikelyLowResThumbnail(current) &&
+                !ArticleContentParser.isLikelyLowResThumbnail(candidate) -> candidate
+            else -> current
         }
     }
 

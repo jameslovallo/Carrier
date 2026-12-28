@@ -12,7 +12,7 @@ interface ArticleDao {
     @Query(
         """
         SELECT * FROM articles
-        WHERE isSaved = 0 AND (isRead = 0 OR id IN (:keepIds))
+        WHERE isLocalOnly = 0 AND isSaved = 0 AND (isRead = 0 OR id IN (:keepIds))
         ORDER BY publishedAtMillis DESC
         """
     )
@@ -21,7 +21,7 @@ interface ArticleDao {
     @Query(
         """
         SELECT * FROM articles
-        WHERE isSaved = 0 AND isRead = 0
+        WHERE isLocalOnly = 0 AND isSaved = 0 AND isRead = 0
         ORDER BY publishedAtMillis DESC
         """
     )
@@ -39,6 +39,9 @@ interface ArticleDao {
     @Query("SELECT COUNT(*) FROM articles WHERE isSaved = 1")
     fun observeSavedCount(): Flow<Int>
 
+    @Query("SELECT id FROM articles WHERE isSaved = 1")
+    fun observeSavedIds(): Flow<List<String>>
+
     @Query("SELECT * FROM articles WHERE id = :id LIMIT 1")
     fun observeArticle(id: String): Flow<ArticleEntity?>
 
@@ -48,13 +51,13 @@ interface ArticleDao {
     @Query("SELECT * FROM articles WHERE id IN (:ids)")
     suspend fun getArticlesByIds(ids: List<String>): List<ArticleEntity>
 
-    @Query("SELECT * FROM articles WHERE pendingReadSync = 1 OR pendingSaveSync = 1")
+    @Query("SELECT * FROM articles WHERE isLocalOnly = 0 AND (pendingReadSync = 1 OR pendingSaveSync = 1)")
     suspend fun getPendingSyncArticles(): List<ArticleEntity>
 
     @Query(
         """
         SELECT * FROM articles
-        WHERE (imageUrl IS NULL OR imageUrl = '')
+        WHERE (imageUrl IS NULL OR imageUrl = '' OR imageUrl LIKE '%resize=%' OR imageUrl LIKE '%?w=%' OR imageUrl LIKE '%&w=%' OR imageUrl LIKE '%fit=%')
           AND (url != '' OR rawContentHtml != '')
         ORDER BY publishedAtMillis DESC
         LIMIT :limit
@@ -64,6 +67,9 @@ interface ArticleDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertArticles(articles: List<ArticleEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertArticleIfMissing(article: ArticleEntity): Long
 
     @Query("UPDATE articles SET isRead = 1, pendingReadSync = :pendingSync, updatedAtMillis = :now WHERE id = :id")
     suspend fun markRead(id: String, pendingSync: Boolean, now: Long = System.currentTimeMillis())
@@ -79,6 +85,13 @@ interface ArticleDao {
 
     @Query("UPDATE articles SET imageUrl = :imageUrl, updatedAtMillis = :now WHERE id = :id AND (imageUrl IS NULL OR imageUrl = '')")
     suspend fun updateImageUrl(
+        id: String,
+        imageUrl: String,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query("UPDATE articles SET imageUrl = :imageUrl, updatedAtMillis = :now WHERE id = :id")
+    suspend fun upgradeImageUrl(
         id: String,
         imageUrl: String,
         now: Long = System.currentTimeMillis(),
@@ -102,7 +115,8 @@ interface ArticleDao {
     @Query(
         """
         DELETE FROM articles
-        WHERE isRead = 1
+        WHERE isLocalOnly = 0
+          AND isRead = 1
           AND isSaved = 0
           AND pendingReadSync = 0
           AND pendingSaveSync = 0
@@ -114,7 +128,8 @@ interface ArticleDao {
     @Query(
         """
         DELETE FROM articles
-        WHERE isRead = 1
+        WHERE isLocalOnly = 0
+          AND isRead = 1
           AND isSaved = 0
           AND pendingReadSync = 0
           AND pendingSaveSync = 0
@@ -125,7 +140,8 @@ interface ArticleDao {
     @Query(
         """
         DELETE FROM articles
-        WHERE isSaved = 0
+        WHERE isLocalOnly = 0
+          AND isSaved = 0
           AND pendingReadSync = 0
           AND pendingSaveSync = 0
           AND id NOT IN (:activeIds)
@@ -136,7 +152,8 @@ interface ArticleDao {
     @Query(
         """
         DELETE FROM articles
-        WHERE isSaved = 0
+        WHERE isLocalOnly = 0
+          AND isSaved = 0
           AND pendingReadSync = 0
           AND pendingSaveSync = 0
         """
