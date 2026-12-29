@@ -79,9 +79,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -103,13 +101,9 @@ import com.example.data.local.ArticleEntity
 import com.example.data.remote.RemoteFeedSearchResult
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-import com.example.ui.components.ArticleDragController
-import com.example.ui.components.DraggedArticleOverlay
 import com.example.ui.components.RemoteArticleImage
-import com.example.ui.components.SavedDropFab
-import com.example.ui.components.dragToSaveSource
-import com.example.ui.components.rememberArticleDragController
 import com.example.ui.saved.SavedArticlesBottomSheet
+import com.example.ui.saved.SavedFolderIconButton
 import com.example.ui.util.DateHeaderFormatter
 import com.example.ui.util.systemBottomInset
 import com.example.ui.util.systemTopInset
@@ -132,8 +126,6 @@ fun FeedScreen(
     val listState = rememberLazyListState()
     val pullState = rememberPullToRefreshState()
     val snackbarHostState = remember { SnackbarHostState() }
-    val coroutineScope = rememberCoroutineScope()
-    val dragController = rememberArticleDragController()
     var showSavedSheet by rememberSaveable { mutableStateOf(false) }
 
     val statusBarTop = systemTopInset()
@@ -221,33 +213,18 @@ fun FeedScreen(
 
     val backgroundColor = MaterialTheme.colorScheme.background
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { coordinates ->
-                dragController.rootOriginInRoot = coordinates.positionInRoot()
-            },
-    ) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = backgroundColor,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier.padding(bottom = navBarBottom + 8.dp),
-                )
-            },
-            floatingActionButton = {
-                SavedDropFab(
-                    savedCount = uiState.savedCount,
-                    dragController = dragController,
-                    onClick = { showSavedSheet = true },
-                    modifier = Modifier.padding(bottom = navBarBottom),
-                )
-            },
-        ) { _ ->
-            Box(modifier = Modifier.fillMaxSize()) {
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = backgroundColor,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = navBarBottom + 12.dp),
+            )
+        },
+    ) { _ ->
+        Box(modifier = Modifier.fillMaxSize()) {
             PullToRefreshBox(
                 isRefreshing = uiState.isRefreshing,
                 onRefresh = {
@@ -359,22 +336,6 @@ fun FeedScreen(
                                                 onOpenArticle(article.id)
                                             },
                                             onToggleSave = { viewModel.toggleSaved(article.id) },
-                                            dragController = dragController,
-                                            onDropToSave = { dropped ->
-                                                viewModel.saveArticle(dropped.id) { newlySaved ->
-                                                    coroutineScope.launch {
-                                                        snackbarHostState.showSnackbar(
-                                                            context.getString(
-                                                                if (newlySaved) {
-                                                                    R.string.feed_saved_toast
-                                                                } else {
-                                                                    R.string.feed_already_saved_toast
-                                                                }
-                                                            )
-                                                        )
-                                                    }
-                                                }
-                                            },
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                         if (index < uiState.articles.lastIndex) {
@@ -473,6 +434,12 @@ fun FeedScreen(
                         )
                     }
 
+                    SavedFolderIconButton(
+                        savedCount = uiState.savedCount,
+                        onClick = { showSavedSheet = true },
+                        modifier = Modifier.testTag("saved_folder_button"),
+                    )
+
                     IconButton(
                         onClick = onOpenSettings,
                         modifier = Modifier.testTag("settings_button"),
@@ -487,9 +454,6 @@ fun FeedScreen(
                 }
             }
         }
-        }
-
-        DraggedArticleOverlay(controller = dragController)
     }
 
     if (showSavedSheet) {
@@ -509,14 +473,11 @@ internal fun SwipeableArticleRow(
     onOpen: () -> Unit,
     onToggleSave: () -> Unit,
     modifier: Modifier = Modifier,
-    dragController: ArticleDragController? = null,
-    onDropToSave: ((ArticleEntity) -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val currentOnToggleSave by rememberUpdatedState(onToggleSave)
-    val isBeingDraggedForSave = dragController?.draggingArticle?.id == article.id
 
     val offsetX = remember(article.id) { Animatable(0f) }
     var rowWidthPx by remember { mutableIntStateOf(0) }
@@ -583,15 +544,9 @@ internal fun SwipeableArticleRow(
         modifier = modifier
             .onSizeChanged { rowWidthPx = it.width }
             .testTag("article_card_${article.id}")
-            .dragToSaveSource(
-                article = article,
-                controller = dragController,
-                onDropArticle = onDropToSave,
-            )
             .draggable(
                 state = draggableState,
                 orientation = Orientation.Horizontal,
-                enabled = !isBeingDraggedForSave,
                 onDragStarted = {
                     isDragging = true
                     displayedIsSaved = article.isSaved

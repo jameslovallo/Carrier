@@ -33,8 +33,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,30 +40,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.ui.components.DraggedArticleOverlay
-import com.example.ui.components.SavedDropFab
-import com.example.ui.components.rememberArticleDragController
 import com.example.ui.feed.SwipeableArticleRow
 import com.example.ui.saved.SavedArticlesBottomSheet
+import com.example.ui.saved.SavedFolderIconButton
 import com.example.ui.settings.RemoteSiteIcon
 import com.example.ui.settings.bundledIconResForFeed
 import com.example.ui.util.systemBottomInset
 import com.example.ui.util.systemTopInset
-import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
@@ -76,10 +67,6 @@ fun FeedPreviewScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val savedArticles by viewModel.savedArticles.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val snackbarHostState = remember { SnackbarHostState() }
-    val coroutineScope = rememberCoroutineScope()
-    val dragController = rememberArticleDragController()
     var showSavedSheet by rememberSaveable { mutableStateOf(false) }
 
     val statusBarTop = systemTopInset()
@@ -90,32 +77,11 @@ fun FeedPreviewScreen(
         raw.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: raw
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { coordinates ->
-                dragController.rootOriginInRoot = coordinates.positionInRoot()
-            },
-    ) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier.padding(bottom = navBarBottom + 8.dp),
-                )
-            },
-            floatingActionButton = {
-                SavedDropFab(
-                    savedCount = savedArticles.size,
-                    dragController = dragController,
-                    onClick = { showSavedSheet = true },
-                    modifier = Modifier.padding(bottom = navBarBottom),
-                )
-            },
-        ) { _ ->
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -184,7 +150,14 @@ fun FeedPreviewScreen(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+
+                            SavedFolderIconButton(
+                                savedCount = savedArticles.size,
+                                onClick = { showSavedSheet = true },
+                                modifier = Modifier.testTag("preview_saved_folder_button"),
+                                badgeTestTag = "preview_saved_folder_badge",
+                            )
 
                             when {
                                 uiState.isSubscribing -> {
@@ -318,7 +291,7 @@ fun FeedPreviewScreen(
                                 .fillMaxSize()
                                 .background(MaterialTheme.colorScheme.background)
                                 .testTag("preview_article_list"),
-                            contentPadding = PaddingValues(top = 8.dp, bottom = navBarBottom + 92.dp),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = navBarBottom + 32.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             if (!uiState.isSubscribed) {
@@ -360,22 +333,6 @@ fun FeedPreviewScreen(
                                         onToggleSave = {
                                             viewModel.toggleSaveArticle(article)
                                         },
-                                        dragController = dragController,
-                                        onDropToSave = { dropped ->
-                                            viewModel.savePreviewArticle(dropped) { newlySaved ->
-                                                coroutineScope.launch {
-                                                    snackbarHostState.showSnackbar(
-                                                        context.getString(
-                                                            if (newlySaved) {
-                                                                R.string.feed_saved_toast
-                                                            } else {
-                                                                R.string.feed_already_saved_toast
-                                                            }
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                        },
                                     )
                                     if (index < uiState.articles.lastIndex) {
                                         HorizontalDivider(
@@ -391,10 +348,7 @@ fun FeedPreviewScreen(
                         }
                     }
                 }
-            }
         }
-
-        DraggedArticleOverlay(controller = dragController)
     }
 
     if (showSavedSheet) {

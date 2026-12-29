@@ -39,11 +39,7 @@
     <string name="saved_title">Saved</string>
     <string name="saved_empty_title">No saved articles</string>
     <string name="saved_empty_subtitle">Swipe right on an article to save it for later.</string>
-    <string name="saved_empty_subtitle_fab">Long-press and drag an article onto the folder button, or swipe right to save it for later.</string>
     <string name="cd_close_saved">Close saved articles</string>
-    <string name="drag_drop_to_save">Drop to save for later</string>
-    <string name="feed_saved_toast">Saved for later</string>
-    <string name="feed_already_saved_toast">Already saved</string>
     <plurals name="saved_sheet_count">
         <item quantity="one">%1$d article</item>
         <item quantity="other">%1$d articles</item>

@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -33,8 +34,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.ArticleEntity
 import com.example.ui.feed.SwipeableArticleRow
@@ -129,7 +133,7 @@ fun SavedArticlesBottomSheet(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = stringResource(R.string.saved_empty_subtitle_fab),
+                        text = stringResource(R.string.saved_empty_subtitle),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -173,3 +177,49 @@ fun SavedArticlesBottomSheet(
         }
     }
 }
+
+@Composable
+fun SavedFolderIconButton(
+    savedCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badgeTestTag: String = "saved_folder_badge",
+) {
+    val contentDescription = if (savedCount > 0) {
+        stringResource(R.string.cd_saved_articles_count, savedCount)
+    } else {
+        stringResource(R.string.cd_saved_articles)
+    }
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant
+
+    IconButton(
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Outlined.Folder,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(28.dp),
+            )
+            if (savedCount > 0) {
+                Text(
+                    text = if (savedCount > 99) "99+" else savedCount.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = if (savedCount > 99) 8.sp else 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                    color = tint,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .padding(top = 3.dp)
+                        .testTag(badgeTestTag),
+                )
+            }
+        }
+    }
+}
+

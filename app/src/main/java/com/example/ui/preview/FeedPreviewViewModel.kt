@@ -127,21 +127,6 @@ class FeedPreviewViewModel(
         }
     }
 
-    fun savePreviewArticle(article: ArticleEntity, onResult: (Boolean) -> Unit = {}) {
-        viewModelScope.launch {
-            val newlySaved = repository.savePreviewArticle(article)
-            _uiState.update { state ->
-                state.copy(
-                    savedIds = state.savedIds + article.id,
-                    articles = state.articles.map { item ->
-                        if (item.id == article.id) item.copy(isSaved = true) else item
-                    },
-                )
-            }
-            onResult(newlySaved)
-        }
-    }
-
     fun toggleSavedById(articleId: String) {
         viewModelScope.launch {
             repository.toggleSaved(articleId)

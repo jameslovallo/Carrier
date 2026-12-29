@@ -128,13 +128,6 @@ class FeedViewModel(
         }
     }
 
-    fun saveArticle(articleId: String, onResult: (Boolean) -> Unit = {}) {
-        viewModelScope.launch {
-            val newlySaved = repository.saveArticle(articleId)
-            onResult(newlySaved)
-        }
-    }
-
     fun clearError() {
         syncError.value = null
     }
