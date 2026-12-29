@@ -1,14 +1,9 @@
 package com.example.ui.reader
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -52,9 +47,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -78,6 +77,7 @@ import com.example.ai.SpeechState
 import com.example.ai.SummaryState
 import com.example.data.parser.ArticleBlock
 import com.example.ui.util.DateHeaderFormatter
+import kotlin.math.roundToInt
 
 /**
  * Floating-style capsule segmented control for Full text / Summary / Play.
@@ -101,14 +101,7 @@ internal fun ReaderModeCapsule(
         modifier = modifier.testTag("reader_mode_capsule"),
     ) {
         Row(
-            modifier = Modifier
-                .padding(horizontal = 4.dp)
-                .animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    )
-                ),
+            modifier = Modifier.padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -221,6 +214,9 @@ internal fun ReaderModeCapsule(
     }
 }
 
+private val CapsuleEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+private const val CAPSULE_ANIM_MS = 280
+
 @Composable
 private fun CapsuleSegment(
     isSelected: Boolean,
@@ -233,18 +229,34 @@ private fun CapsuleSegment(
     testTag: String,
     icon: @Composable (tint: Color) -> Unit,
 ) {
-    val bgColor by animateColorAsState(
-        targetValue = if (isSelected) containerColor else Color.Transparent,
-        label = "capsule_segment_bg",
+    val transitionSpec = remember { tween<Float>(durationMillis = CAPSULE_ANIM_MS, easing = CapsuleEasing) }
+    val colorSpec = remember { tween<Color>(durationMillis = CAPSULE_ANIM_MS, easing = CapsuleEasing) }
+
+    // One single synchronized driver (0f = collapsed icon-only, 1f = expanded icon + label)
+    // so capsule resize, padding, pill tint, and text reveal move together as one seamless step.
+    val expansion by animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0f,
+        animationSpec = transitionSpec,
+        label = "capsule_segment_expansion",
     )
-    val fgColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-            isSelected -> contentColor
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        label = "capsule_segment_fg",
+    val activeBg by animateColorAsState(
+        targetValue = containerColor,
+        animationSpec = colorSpec,
+        label = "capsule_segment_active_bg",
     )
+    val activeFg by animateColorAsState(
+        targetValue = contentColor,
+        animationSpec = colorSpec,
+        label = "capsule_segment_active_fg",
+    )
+
+    val inactiveFg = if (enabled) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    }
+    val bgColor = lerp(Color.Transparent, activeBg, expansion)
+    val fgColor = lerp(inactiveFg, activeFg, expansion)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -267,28 +279,45 @@ private fun CapsuleSegment(
                 .height(40.dp)
                 .clip(CircleShape)
                 .background(bgColor)
-                .padding(horizontal = if (isSelected) 14.dp else 12.dp),
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            icon(fgColor)
-            AnimatedVisibility(
-                visible = isSelected,
-                enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-                    expandHorizontally(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)),
-                exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
-                    shrinkHorizontally(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)),
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(20.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = fgColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Clip,
-                    )
+                icon(fgColor)
+            }
+            if (expansion > 0.001f) {
+                Layout(
+                    content = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = fgColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .clipToBounds()
+                        .graphicsLayer {
+                            // Reveal text slightly after space starts opening and fade out cleanly
+                            // before width collapses so glyphs never clip harshly at the pill edge.
+                            alpha = ((expansion - 0.16f) / 0.84f).coerceIn(0f, 1f)
+                            translationX = (1f - expansion) * (-6.dp.toPx())
+                        },
+                ) { measurables, constraints ->
+                    val placeable = measurables.first().measure(constraints.copy(minWidth = 0))
+                    val animatedWidth = (placeable.width * expansion).roundToInt().coerceAtLeast(0)
+                    layout(animatedWidth, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
                 }
             }
         }

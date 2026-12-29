@@ -6,7 +6,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,7 +87,7 @@ fun ArticleReaderScreen(
         initialPage = uiState.selectedMode.ordinal,
         pageCount = { ReaderMode.entries.size },
     )
-    val capsuleMode = ReaderMode.entries[pagerState.currentPage.coerceIn(0, ReaderMode.entries.lastIndex)]
+    val capsuleMode = ReaderMode.entries[pagerState.targetPage.coerceIn(0, ReaderMode.entries.lastIndex)]
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -240,7 +242,13 @@ fun ArticleReaderScreen(
                                         viewModel.ensureSummaryLoaded()
                                     }
                                     coroutineScope.launch {
-                                        pagerState.animateScrollToPage(mode.ordinal)
+                                        pagerState.animateScrollToPage(
+                                            page = mode.ordinal,
+                                            animationSpec = tween(
+                                                durationMillis = 280,
+                                                easing = CubicBezierEasing(0.2f, 0f, 0f, 1f),
+                                            ),
+                                        )
                                     }
                                 },
                                 onTogglePlayPause = {
