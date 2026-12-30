@@ -4,8 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.ai.ArticleSpeechController
-import com.example.ai.ExtractiveSummarizer
-import com.example.ai.GeminiNanoSummarizer
+import com.example.ai.ArticleSummarizer
 import com.example.ai.SpeechChunkPlanner
 import com.example.ai.SpeechDocument
 import com.example.ai.SpeechState
@@ -14,7 +13,6 @@ import com.example.data.local.ArticleEntity
 import com.example.data.parser.ArticleBlock
 import com.example.data.repository.ArticleRepository
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,7 +39,7 @@ data class ArticleReaderUiState(
 class ArticleReaderViewModel(
     private val articleId: String,
     private val repository: ArticleRepository,
-    private val summarizer: GeminiNanoSummarizer,
+    private val summarizer: ArticleSummarizer,
     private val speechController: ArticleSpeechController,
 ) : ViewModel() {
 
@@ -51,7 +49,6 @@ class ArticleReaderViewModel(
     val speechState: StateFlow<SpeechState> = speechController.state
 
     private var summaryJob: Job? = null
-    private var fallbackWatchdogJob: Job? = null
 
     init {
         loadArticle()
@@ -94,7 +91,7 @@ class ArticleReaderViewModel(
                         heroImageUrl = loaded.heroImageUrl,
                         isLoading = false,
                         summaryState = if (cachedBullets != null) {
-                            SummaryState.Ready(bullets = cachedBullets, isExtractiveFallback = false)
+                            SummaryState.Ready(bullets = cachedBullets)
                         } else {
                             it.summaryState
                         },
@@ -159,97 +156,45 @@ class ArticleReaderViewModel(
         val state = _uiState.value
         if (state.isLoading) return
         if (state.summaryState is SummaryState.Ready ||
-            state.summaryState is SummaryState.Checking ||
-            state.summaryState is SummaryState.Downloading ||
             state.summaryState is SummaryState.Summarizing ||
             state.summaryState is SummaryState.Streaming
         ) {
             return
         }
+        startSummarization(state)
+    }
+
+    fun retrySummary() {
+        val state = _uiState.value
+        if (state.isLoading) return
+        startSummarization(state)
+    }
+
+    private fun startSummarization(state: ArticleReaderUiState) {
         val title = state.article?.title.orEmpty()
         val body = state.plainText
         summaryJob?.cancel()
-        fallbackWatchdogJob?.cancel()
-
-        val extractiveFallback = {
-            ExtractiveSummarizer.summarize(title, body)
-        }
-
-        fallbackWatchdogJob = viewModelScope.launch {
-            delay(EXTRACTIVE_FALLBACK_TIMEOUT_MS)
-            val current = _uiState.value.summaryState
-            if (current is SummaryState.Idle ||
-                current is SummaryState.Checking ||
-                current is SummaryState.Summarizing
-            ) {
-                val quickBullets = extractiveFallback()
-                if (quickBullets.isNotEmpty()) {
-                    summaryJob?.cancel()
-                    _uiState.update {
-                        it.copy(
-                            summaryState = SummaryState.Ready(
-                                bullets = quickBullets,
-                                isExtractiveFallback = true,
-                            )
-                        )
-                    }
-                }
-            }
-        }
 
         summaryJob = viewModelScope.launch {
             summarizer.summarize(title, body).collect { nextState ->
-                when (nextState) {
-                    is SummaryState.Streaming, is SummaryState.Downloading, SummaryState.EmptyContent -> {
-                        fallbackWatchdogJob?.cancel()
-                        _uiState.update { it.copy(summaryState = nextState) }
-                    }
-                    is SummaryState.Ready -> {
-                        fallbackWatchdogJob?.cancel()
-                        _uiState.update { it.copy(summaryState = nextState) }
-                        if (!nextState.isExtractiveFallback) {
-                            repository.saveSummary(articleId, nextState.bullets)
-                        }
-                    }
-                    is SummaryState.Unavailable, is SummaryState.Error -> {
-                        fallbackWatchdogJob?.cancel()
-                        val quickBullets = extractiveFallback()
-                        if (quickBullets.isNotEmpty()) {
-                            _uiState.update {
-                                it.copy(
-                                    summaryState = SummaryState.Ready(
-                                        bullets = quickBullets,
-                                        isExtractiveFallback = true,
-                                    )
-                                )
-                            }
-                        } else {
-                            _uiState.update { it.copy(summaryState = nextState) }
-                        }
-                    }
-                    else -> {
-                        _uiState.update { it.copy(summaryState = nextState) }
-                    }
+                _uiState.update { it.copy(summaryState = nextState) }
+                if (nextState is SummaryState.Ready) {
+                    repository.saveSummary(articleId, nextState.bullets)
                 }
             }
         }
     }
 
     override fun onCleared() {
-        fallbackWatchdogJob?.cancel()
         summaryJob?.cancel()
         speechController.release()
         super.onCleared()
     }
 
-    companion object {
-        private const val EXTRACTIVE_FALLBACK_TIMEOUT_MS = 12_000L
-    }
-
     class Factory(
         private val articleId: String,
         private val repository: ArticleRepository,
-        private val summarizer: GeminiNanoSummarizer,
+        private val summarizer: ArticleSummarizer,
         private val speechController: ArticleSpeechController,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

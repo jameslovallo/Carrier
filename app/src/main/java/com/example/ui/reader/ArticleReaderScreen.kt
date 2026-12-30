@@ -156,6 +156,7 @@ fun ArticleReaderScreen(
                         uiState = uiState,
                         statusBarTop = statusBarTop,
                         navBarBottom = navBarBottom,
+                        onRetrySummary = viewModel::retrySummary,
                     )
                     ReaderMode.PLAY -> PlayPageContent(
                         uiState = uiState,

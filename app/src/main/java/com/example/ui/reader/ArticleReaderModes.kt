@@ -40,6 +40,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -332,6 +333,7 @@ internal fun SummaryPageContent(
     uiState: ArticleReaderUiState,
     statusBarTop: Dp,
     navBarBottom: Dp,
+    onRetrySummary: () -> Unit,
 ) {
     val context = LocalContext.current
     val article = uiState.article
@@ -388,7 +390,6 @@ internal fun SummaryPageContent(
                 when {
                     uiState.isLoading ||
                         summaryState is SummaryState.Idle ||
-                        summaryState is SummaryState.Checking ||
                         summaryState is SummaryState.Summarizing -> {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Spacer(modifier = Modifier.height(14.dp))
@@ -399,30 +400,6 @@ internal fun SummaryPageContent(
                         )
                     }
 
-                    summaryState is SummaryState.Downloading -> {
-                        val pct = summaryState.progressPercent
-                        if (pct != null) {
-                            LinearProgressIndicator(
-                                progress = { pct / 100f },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = stringResource(R.string.reader_summary_downloading, pct),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = stringResource(R.string.reader_summary_downloading_unknown),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-
                     summaryState is SummaryState.Streaming -> {
                         SummaryParagraph(sentences = summaryState.bullets)
                         Spacer(modifier = Modifier.height(14.dp))
@@ -431,19 +408,6 @@ internal fun SummaryPageContent(
 
                     summaryState is SummaryState.Ready -> {
                         SummaryParagraph(sentences = summaryState.bullets)
-                    }
-
-                    summaryState is SummaryState.Unavailable -> {
-                        val text = if (!summaryState.detail.isNullOrBlank()) {
-                            stringResource(R.string.reader_summary_unavailable_detail, summaryState.detail)
-                        } else {
-                            stringResource(R.string.reader_summary_unavailable)
-                        }
-                        Text(
-                            text = text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
 
                     summaryState is SummaryState.EmptyContent -> {
@@ -460,16 +424,18 @@ internal fun SummaryPageContent(
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.error,
                         )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        TextButton(
+                            onClick = onRetrySummary,
+                            modifier = Modifier.testTag("reader_summary_retry_button"),
+                        ) {
+                            Text(text = stringResource(R.string.reader_summary_retry))
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                val methodRes = if (summaryState is SummaryState.Ready && summaryState.isExtractiveFallback) {
-                    R.string.reader_summary_badge_quick
-                } else {
-                    R.string.reader_summary_badge
-                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -486,7 +452,7 @@ internal fun SummaryPageContent(
                     Text(
                         text = stringResource(
                             R.string.reader_summary_footer_by,
-                            stringResource(methodRes),
+                            stringResource(R.string.reader_summary_badge),
                         ),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
@@ -517,7 +483,6 @@ private fun formatSummaryParagraph(sentences: List<String>): String {
     return sentences
         .map { it.trim() }
         .filter { it.isNotEmpty() }
-        .take(2)
         .joinToString(" ") { sentence ->
             val last = sentence.lastOrNull()
             if (last == '.' || last == '!' || last == '?' || last == '"' || last == '”') {
