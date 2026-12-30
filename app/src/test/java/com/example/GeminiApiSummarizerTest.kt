@@ -40,4 +40,15 @@ class GeminiApiSummarizerTest {
         assertFalse(isTransientServerErrorMessage("HTTP 403 App Check token rejected"))
         assertFalse(isTransientServerErrorMessage("HTTP 400 Invalid argument"))
     }
+
+    @Test
+    fun buildSummaryPrompt_truncatesLongBodyAtWordBoundary() {
+        val sentence = "Renewable grid storage improves energy reliability across cities. "
+        val longBody = sentence.repeat(200)
+        val prompt = buildSummaryPrompt("Energy", longBody)
+        assertNotNull(prompt)
+        val bodyPart = prompt!!.substringAfter("Article:\n")
+        assertTrue(bodyPart.length <= com.example.ai.MAX_ARTICLE_CHARS)
+        assertFalse(bodyPart.endsWith(" "))
+    }
 }

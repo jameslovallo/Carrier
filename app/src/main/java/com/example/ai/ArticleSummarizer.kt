@@ -21,12 +21,12 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
 
 private const val TAG = "GeminiApiSummarizer"
-private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_MODEL_NAME = "gemini-3.5-flash-lite"
+private const val FALLBACK_MODEL_NAME = "gemini-4-hydrogen"
+private const val PRIMARY_TIMEOUT_MS = 12_000L
+private const val FALLBACK_TIMEOUT_MS = 20_000L
 private const val MIN_INPUT_CHARS = 120
-private const val MAX_ARTICLE_CHARS = 24_000
+internal const val MAX_ARTICLE_CHARS = 8_000
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -61,9 +61,9 @@ interface ArticleSummarizer {
 }
 
 /**
- * Summarizes articles via Firebase AI Logic using Gemini (`gemini-4-hydrogen`, ThinkingLevel.LOW)
- * with split-timeout automatic failover to `gemini-3.5-flash-lite` (ThinkingLevel.MINIMAL) on
- * transient availability failures only.
+ * Summarizes articles via Firebase AI Logic using ultra-fast Gemini (`gemini-3.5-flash-lite`,
+ * ThinkingLevel.MINIMAL) with split-timeout automatic failover to `gemini-4-hydrogen`
+ * (ThinkingLevel.LOW) on transient availability failures only.
  */
 class GeminiApiSummarizer(
     private val appContext: Context? = null,
@@ -79,7 +79,7 @@ class GeminiApiSummarizer(
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
-                maxOutputTokens = 1024
+                maxOutputTokens = 256
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = level
                 }
@@ -88,12 +88,12 @@ class GeminiApiSummarizer(
         )
 
     private val primaryModel by lazy {
-        // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400.
-        createModel(modelName = PRIMARY_MODEL_NAME, level = ThinkingLevel.LOW)
+        createModel(modelName = PRIMARY_MODEL_NAME, level = ThinkingLevel.MINIMAL)
     }
 
     private val fallbackModel by lazy {
-        createModel(modelName = FALLBACK_MODEL_NAME, level = ThinkingLevel.MINIMAL)
+        // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400.
+        createModel(modelName = FALLBACK_MODEL_NAME, level = ThinkingLevel.LOW)
     }
 
     override fun summarize(articleTitle: String, articleText: String): Flow<SummaryState> = flow {
@@ -187,7 +187,9 @@ internal fun buildSummaryPrompt(articleTitle: String, articleText: String): Stri
         return null
     }
     val truncatedBody = if (cleanBody.length > MAX_ARTICLE_CHARS) {
-        cleanBody.take(MAX_ARTICLE_CHARS)
+        val slice = cleanBody.take(MAX_ARTICLE_CHARS)
+        val lastBoundary = slice.lastIndexOf(' ')
+        if (lastBoundary > MAX_ARTICLE_CHARS / 2) slice.substring(0, lastBoundary).trimEnd() else slice
     } else {
         cleanBody
     }
