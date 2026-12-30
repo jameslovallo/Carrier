@@ -38,6 +38,20 @@ jobs:
             base64 --decode debug.keystore.base64 > debug.keystore
           fi
 
+      - name: Ensure google-services.json is present
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f "app/google-services.json" ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
+            else
+              echo "::error::Missing app/google-services.json. Commit app/google-services.json or set the GOOGLE_SERVICES_JSON repository secret."
+              exit 1
+            fi
+          fi
+
       - name: Run unit tests
         run: chmod +x ./gradlew && ./gradlew :app:testDebugUnitTest --stacktrace
 
@@ -76,6 +90,20 @@ jobs:
         run: |
           if [ -f "debug.keystore.base64" ] && [ ! -f "debug.keystore" ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
+          fi
+
+      - name: Ensure google-services.json is present
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f "app/google-services.json" ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
+            else
+              echo "::error::Missing app/google-services.json. Commit app/google-services.json or set the GOOGLE_SERVICES_JSON repository secret."
+              exit 1
+            fi
           fi
 
       - name: Compute semantic version (starting at 1.0.0, +0.0.1 per successful release)

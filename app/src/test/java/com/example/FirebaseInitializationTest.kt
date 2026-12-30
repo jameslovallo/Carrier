@@ -4,8 +4,13 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.buildFirebaseOptionsFromPackageResources
 import com.example.ai.ensureFirebaseAppInitialized
+import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
@@ -40,5 +45,23 @@ class FirebaseInitializationTest {
         val app = ensureFirebaseAppInitialized(context)
         assertNotNull("Expected default FirebaseApp to initialize", app)
         assertEquals(FirebaseApp.DEFAULT_APP_NAME, app?.name)
+    }
+
+    @Test
+    fun firebaseAiGenerativeModel_initializesWithoutDefaultAppError() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = ensureFirebaseAppInitialized(context)
+        assertNotNull(app)
+
+        val model = Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                maxOutputTokens = 1024
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
+        )
+        assertNotNull(model)
     }
 }

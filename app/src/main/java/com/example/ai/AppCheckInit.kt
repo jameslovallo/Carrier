@@ -79,7 +79,6 @@ internal fun buildFirebaseOptionsFromPackageResources(context: Context): Firebas
             context.getPackageStringResource("google_storage_bucket")?.let(::setStorageBucket)
             context.getPackageStringResource("firebase_database_url")?.let(::setDatabaseUrl)
             context.getPackageStringResource("ga_trackingId")?.let(::setGaTrackingId)
-            context.getPackageStringResource(RECAPTCHA_SITE_KEY_RES)?.let(::setRecaptchaSiteKey)
         }
         .build()
 }
