@@ -58,6 +58,7 @@ class ArticleRepository(
     private val summaryListAdapter = Moshi.Builder().build()
         .adapter<List<String>>(Types.newParameterizedType(List::class.java, String::class.java))
     private val _sessionKeepIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _readingQueue = MutableStateFlow<List<ArticleEntity>>(emptyList())
 
     // Keeps articles marked read during the current session (by scrolling past or opening them)
     // visible in place until pull-to-refresh or app restart.
@@ -65,6 +66,26 @@ class ArticleRepository(
 
     val isConfiguredFlow: Flow<Boolean> = credentialStore.isConfiguredFlow
     val credentialsFlow: Flow<FreshRssCredentials> = credentialStore.credentialsFlow
+
+    fun setReadingQueue(articles: List<ArticleEntity>) {
+        _readingQueue.value = articles
+    }
+
+    fun getNextArticle(currentId: String): ArticleEntity? {
+        val queue = _readingQueue.value
+        val index = queue.indexOfFirst { it.id == currentId }
+        if (index < 0 || index + 1 >= queue.size) return null
+        return queue[index + 1]
+    }
+
+    suspend fun prepareNextArticle(currentId: String): String? {
+        val next = getNextArticle(currentId) ?: return null
+        return if (articleDao.getArticle(next.id) == null) {
+            ensurePreviewArticleInDb(next).id
+        } else {
+            next.id
+        }
+    }
 
     fun keepInSession(id: String) {
         _sessionKeepIds.update { it + id }

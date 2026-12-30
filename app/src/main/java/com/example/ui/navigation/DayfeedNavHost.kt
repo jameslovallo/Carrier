@@ -6,8 +6,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -46,7 +50,12 @@ private const val ARG_ICON_URL = "iconUrl"
 fun DayfeedNavHost(appContainer: AppContainer) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val persistedReaderMode by appContainer.readerPreferences.selectedModeFlow.collectAsStateWithLifecycle(
+        initialValue = appContainer.readerPreferences.cachedMode,
+    )
+    var useVerticalArticleTransition by remember { mutableStateOf(false) }
     val navigateToFeedPreview: (RemoteFeedSearchResult) -> Unit = { result ->
+        useVerticalArticleTransition = false
         val feedUrl = Uri.encode(result.feedUrl)
         val title = Uri.encode(result.title)
         val siteUrl = Uri.encode(result.siteUrl.orEmpty())
@@ -81,6 +90,7 @@ fun DayfeedNavHost(appContainer: AppContainer) {
             FeedScreen(
                 viewModel = feedViewModel,
                 onOpenArticle = { id ->
+                    useVerticalArticleTransition = false
                     navController.navigate("$ROUTE_ARTICLE/${Uri.encode(id)}")
                 },
                 onOpenSaved = {
@@ -115,6 +125,7 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                 viewModel = savedViewModel,
                 onBack = { navController.popBackStack() },
                 onOpenArticle = { id ->
+                    useVerticalArticleTransition = false
                     navController.navigate("$ROUTE_ARTICLE/${Uri.encode(id)}")
                 },
             )
@@ -174,6 +185,7 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                 viewModel = previewViewModel,
                 onBack = { navController.popBackStack() },
                 onOpenArticle = { id ->
+                    useVerticalArticleTransition = false
                     navController.navigate("$ROUTE_ARTICLE/${Uri.encode(id)}")
                 },
             )
@@ -182,6 +194,23 @@ fun DayfeedNavHost(appContainer: AppContainer) {
         composable(
             route = "$ROUTE_ARTICLE/{$ARG_ARTICLE_ID}",
             arguments = listOf(navArgument(ARG_ARTICLE_ID) { type = NavType.StringType }),
+            enterTransition = {
+                if (useVerticalArticleTransition) {
+                    fadeIn(animationSpec = tween(220)) +
+                        slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Up, tween(280))
+                } else {
+                    fadeIn(animationSpec = tween(220)) +
+                        slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Start, tween(260))
+                }
+            },
+            exitTransition = {
+                if (useVerticalArticleTransition) {
+                    fadeOut(animationSpec = tween(180)) +
+                        slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Up, tween(260))
+                } else {
+                    fadeOut(animationSpec = tween(180))
+                }
+            },
         ) { backStackEntry ->
             val rawId = backStackEntry.arguments?.getString(ARG_ARTICLE_ID).orEmpty()
             val articleId = remember(rawId) { Uri.decode(rawId) }
@@ -192,11 +221,23 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                     repository = appContainer.repository,
                     summarizer = appContainer.summarizer,
                     speechController = ArticleSpeechController(context.applicationContext),
+                    readerPreferences = appContainer.readerPreferences,
+                    initialMode = persistedReaderMode,
                 ),
             )
             ArticleReaderScreen(
                 viewModel = readerViewModel,
-                onBack = { navController.popBackStack() },
+                onBack = {
+                    useVerticalArticleTransition = false
+                    navController.popBackStack()
+                },
+                onOpenNextArticle = { nextId ->
+                    useVerticalArticleTransition = true
+                    navController.navigate("$ROUTE_ARTICLE/${Uri.encode(nextId)}") {
+                        popUpTo("$ROUTE_ARTICLE/{$ARG_ARTICLE_ID}") { inclusive = true }
+                        launchSingleTop = true
+                    }
+                },
             )
         }
     }

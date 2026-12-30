@@ -333,6 +333,7 @@ fun FeedScreen(
                                                 ) {
                                                     userScrolledAwayFromTop = true
                                                 }
+                                                viewModel.setReadingQueue(uiState.articles)
                                                 onOpenArticle(article.id)
                                             },
                                             onToggleSave = { viewModel.toggleSaved(article.id) },
@@ -459,7 +460,10 @@ fun FeedScreen(
     if (showSavedSheet) {
         SavedArticlesBottomSheet(
             articles = savedArticles,
-            onOpenArticle = onOpenArticle,
+            onOpenArticle = { id ->
+                viewModel.setReadingQueue(savedArticles)
+                onOpenArticle(id)
+            },
             onToggleSave = viewModel::toggleSaved,
             onDismiss = { showSavedSheet = false },
         )

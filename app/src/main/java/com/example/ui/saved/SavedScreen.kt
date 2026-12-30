@@ -143,7 +143,10 @@ fun SavedScreen(
                                 SwipeableArticleRow(
                                     article = article,
                                     isDimmed = false,
-                                    onOpen = { onOpenArticle(article.id) },
+                                    onOpen = {
+                                        viewModel.setReadingQueue(uiState.articles)
+                                        onOpenArticle(article.id)
+                                    },
                                     onToggleSave = { viewModel.toggleSaved(article.id) },
                                     modifier = Modifier.fillMaxWidth(),
                                 )

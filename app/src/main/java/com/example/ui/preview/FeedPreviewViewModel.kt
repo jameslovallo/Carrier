@@ -134,11 +134,16 @@ class FeedPreviewViewModel(
     }
 
     fun openArticle(article: ArticleEntity, onReady: (String) -> Unit) {
+        repository.setReadingQueue(_uiState.value.articles)
         viewModelScope.launch {
             val stored = repository.ensurePreviewArticleInDb(article)
             _uiState.update { it.copy(openedIds = it.openedIds + stored.id) }
             onReady(stored.id)
         }
+    }
+
+    fun setSavedReadingQueue() {
+        repository.setReadingQueue(savedArticles.value)
     }
 
     fun subscribe() {

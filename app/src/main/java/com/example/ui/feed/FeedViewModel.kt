@@ -128,6 +128,10 @@ class FeedViewModel(
         }
     }
 
+    fun setReadingQueue(articles: List<ArticleEntity>) {
+        repository.setReadingQueue(articles)
+    }
+
     fun clearError() {
         syncError.value = null
     }

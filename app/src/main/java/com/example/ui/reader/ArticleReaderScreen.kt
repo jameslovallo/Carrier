@@ -6,8 +6,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,16 +26,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -46,19 +53,33 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -76,10 +97,13 @@ import kotlinx.coroutines.launch
 fun ArticleReaderScreen(
     viewModel: ArticleReaderViewModel,
     onBack: () -> Unit,
+    onOpenNextArticle: (String) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val speechState by viewModel.speechState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -139,31 +163,136 @@ fun ArticleReaderScreen(
     ) { _ ->
         Box(modifier = Modifier.fillMaxSize()) {
             val article = uiState.article
+            val nextArticle = uiState.nextArticle
+            val currentNextArticle by rememberUpdatedState(nextArticle)
+            val currentOnOpenNext by rememberUpdatedState(onOpenNextArticle)
+            val pullOffsetPx = remember { Animatable(0f) }
+            var isAdvancingToNext by remember { mutableStateOf(false) }
 
-            HorizontalPager(
-                state = pagerState,
+            val pullThresholdPx = with(density) { 88.dp.toPx() }
+            val maxPullPx = pullThresholdPx * 1.45f
+            val isPullPastThreshold by remember(pullThresholdPx) {
+                derivedStateOf { pullOffsetPx.value >= pullThresholdPx }
+            }
+            val pullProgress by remember(pullThresholdPx) {
+                derivedStateOf { (pullOffsetPx.value / pullThresholdPx).coerceIn(0f, 1f) }
+            }
+
+            LaunchedEffect(isPullPastThreshold) {
+                if (isPullPastThreshold && nextArticle != null && !isAdvancingToNext) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            }
+
+            val pullToNextConnection = remember(pullThresholdPx, maxPullPx) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (source == NestedScrollSource.UserInput &&
+                            available.y > 0f &&
+                            pullOffsetPx.value > 0f
+                        ) {
+                            val consumed = available.y.coerceAtMost(pullOffsetPx.value)
+                            coroutineScope.launch {
+                                pullOffsetPx.snapTo((pullOffsetPx.value - consumed).coerceAtLeast(0f))
+                            }
+                            return Offset(0f, consumed)
+                        }
+                        return Offset.Zero
+                    }
+
+                    override fun onPostScroll(
+                        consumed: Offset,
+                        available: Offset,
+                        source: NestedScrollSource,
+                    ): Offset {
+                        if (currentNextArticle == null || isAdvancingToNext) return Offset.Zero
+                        if (source == NestedScrollSource.UserInput && available.y < 0f) {
+                            val resistance = if (pullOffsetPx.value >= pullThresholdPx) 0.24f else 0.48f
+                            val next = (pullOffsetPx.value + (-available.y) * resistance)
+                                .coerceIn(0f, maxPullPx)
+                            coroutineScope.launch {
+                                pullOffsetPx.snapTo(next)
+                            }
+                            return Offset(0f, available.y)
+                        }
+                        return Offset.Zero
+                    }
+
+                    override suspend fun onPreFling(available: Velocity): Velocity {
+                        if (pullOffsetPx.value <= 0f) return Velocity.Zero
+                        val shouldAdvance = pullOffsetPx.value >= pullThresholdPx &&
+                            currentNextArticle != null &&
+                            !isAdvancingToNext
+                        if (shouldAdvance) {
+                            isAdvancingToNext = true
+                            viewModel.advanceToNextArticle(currentOnOpenNext)
+                            return available
+                        }
+                        pullOffsetPx.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        )
+                        return available
+                    }
+                }
+            }
+
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .testTag("reader_mode_pager"),
-            ) { page ->
-                when (ReaderMode.entries[page]) {
-                    ReaderMode.FULL_TEXT -> FullTextPageContent(
-                        uiState = uiState,
-                        statusBarTop = statusBarTop,
-                        navBarBottom = navBarBottom,
-                    )
-                    ReaderMode.SUMMARY -> SummaryPageContent(
-                        uiState = uiState,
-                        statusBarTop = statusBarTop,
-                        navBarBottom = navBarBottom,
-                        onRetrySummary = viewModel::retrySummary,
-                    )
-                    ReaderMode.PLAY -> PlayPageContent(
-                        uiState = uiState,
-                        speechState = speechState,
-                        statusBarTop = statusBarTop,
-                        navBarBottom = navBarBottom,
-                        onSeekToOffset = viewModel::seekToSegment,
+                    .nestedScroll(pullToNextConnection),
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationY = -pullOffsetPx.value
+                        }
+                        .testTag("reader_mode_pager"),
+                ) { page ->
+                    when (ReaderMode.entries[page]) {
+                        ReaderMode.FULL_TEXT -> FullTextPageContent(
+                            uiState = uiState,
+                            statusBarTop = statusBarTop,
+                            navBarBottom = navBarBottom,
+                        )
+                        ReaderMode.SUMMARY -> SummaryPageContent(
+                            uiState = uiState,
+                            statusBarTop = statusBarTop,
+                            navBarBottom = navBarBottom,
+                            onRetrySummary = viewModel::retrySummary,
+                        )
+                        ReaderMode.PLAY -> PlayPageContent(
+                            uiState = uiState,
+                            speechState = speechState,
+                            statusBarTop = statusBarTop,
+                            navBarBottom = navBarBottom,
+                            onSeekToOffset = viewModel::seekToSegment,
+                        )
+                    }
+                }
+
+                if (nextArticle != null && pullOffsetPx.value > 1f) {
+                    PullToNextIndicator(
+                        nextTitle = nextArticle.title,
+                        progress = pullProgress,
+                        isPastThreshold = isPullPastThreshold,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(
+                                start = 20.dp,
+                                end = 20.dp,
+                                bottom = navBarBottom + 84.dp,
+                            )
+                            .graphicsLayer {
+                                alpha = (pullProgress * 2.2f).coerceIn(0f, 1f)
+                                translationY = (1f - pullProgress) * 18.dp.toPx()
+                            }
+                            .testTag("reader_pull_next_indicator"),
                     )
                 }
             }
@@ -297,6 +426,88 @@ fun ArticleReaderScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PullToNextIndicator(
+    nextTitle: String,
+    progress: Float,
+    isPastThreshold: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor by animateColorAsState(
+        targetValue = if (isPastThreshold) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        label = "pull_next_container",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isPastThreshold) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        label = "pull_next_content",
+    )
+
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(24.dp),
+        tonalElevation = 4.dp,
+        shadowElevation = 2.dp,
+        modifier = modifier.widthIn(max = 360.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(2.dp),
+            ) {
+                CircularProgressIndicator(
+                    progress = { progress },
+                    strokeWidth = 2.dp,
+                    color = contentColor,
+                    trackColor = contentColor.copy(alpha = 0.2f),
+                    modifier = Modifier
+                        .size(28.dp)
+                        .graphicsLayer {
+                            val scale = 0.9f + progress * 0.1f
+                            scaleX = scale
+                            scaleY = scale
+                        },
+                )
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = stringResource(
+                        if (isPastThreshold) R.string.reader_pull_next_release else R.string.reader_pull_next_keep
+                    ),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = contentColor,
+                    maxLines = 1,
+                )
+                Text(
+                    text = nextTitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

@@ -10,8 +10,10 @@ import com.example.ai.SpeechDocument
 import com.example.ai.SpeechState
 import com.example.ai.SummaryState
 import com.example.data.local.ArticleEntity
+import com.example.data.local.ReaderPreferences
 import com.example.data.parser.ArticleBlock
 import com.example.data.repository.ArticleRepository
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +29,7 @@ enum class ReaderMode {
 
 data class ArticleReaderUiState(
     val article: ArticleEntity? = null,
+    val nextArticle: ArticleEntity? = null,
     val blocks: List<ArticleBlock> = emptyList(),
     val plainText: String = "",
     val speechDocument: SpeechDocument = SpeechDocument.Empty,
@@ -41,9 +44,16 @@ class ArticleReaderViewModel(
     private val repository: ArticleRepository,
     private val summarizer: ArticleSummarizer,
     private val speechController: ArticleSpeechController,
+    private val readerPreferences: ReaderPreferences,
+    initialMode: ReaderMode = readerPreferences.cachedMode,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ArticleReaderUiState())
+    private val _uiState = MutableStateFlow(
+        ArticleReaderUiState(
+            nextArticle = repository.getNextArticle(articleId),
+            selectedMode = initialMode,
+        )
+    )
     val uiState: StateFlow<ArticleReaderUiState> = _uiState.asStateFlow()
 
     val speechState: StateFlow<SpeechState> = speechController.state
@@ -115,12 +125,23 @@ class ArticleReaderViewModel(
         val previous = _uiState.value.selectedMode
         if (previous != mode) {
             _uiState.update { it.copy(selectedMode = mode) }
+            viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                readerPreferences.setSelectedMode(mode)
+            }
         }
         if (mode != ReaderMode.PLAY) {
             speechController.stopAndReset()
         }
         if (mode == ReaderMode.SUMMARY) {
             ensureSummaryLoaded()
+        }
+    }
+
+    fun advanceToNextArticle(onReady: (String) -> Unit) {
+        speechController.stopAndReset()
+        viewModelScope.launch {
+            val nextId = repository.prepareNextArticle(articleId) ?: return@launch
+            onReady(nextId)
         }
     }
 
@@ -196,6 +217,8 @@ class ArticleReaderViewModel(
         private val repository: ArticleRepository,
         private val summarizer: ArticleSummarizer,
         private val speechController: ArticleSpeechController,
+        private val readerPreferences: ReaderPreferences,
+        private val initialMode: ReaderMode = readerPreferences.cachedMode,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -204,6 +227,8 @@ class ArticleReaderViewModel(
                 repository = repository,
                 summarizer = summarizer,
                 speechController = speechController,
+                readerPreferences = readerPreferences,
+                initialMode = initialMode,
             ) as T
         }
     }

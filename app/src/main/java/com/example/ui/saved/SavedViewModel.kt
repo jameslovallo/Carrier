@@ -34,6 +34,10 @@ class SavedViewModel(
         }
     }
 
+    fun setReadingQueue(articles: List<ArticleEntity>) {
+        repository.setReadingQueue(articles)
+    }
+
     class Factory(private val repository: ArticleRepository) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {

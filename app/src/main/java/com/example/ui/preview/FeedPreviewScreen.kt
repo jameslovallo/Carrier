@@ -354,7 +354,10 @@ fun FeedPreviewScreen(
     if (showSavedSheet) {
         SavedArticlesBottomSheet(
             articles = savedArticles,
-            onOpenArticle = onOpenArticle,
+            onOpenArticle = { id ->
+                viewModel.setSavedReadingQueue()
+                onOpenArticle(id)
+            },
             onToggleSave = viewModel::toggleSavedById,
             onDismiss = { showSavedSheet = false },
         )

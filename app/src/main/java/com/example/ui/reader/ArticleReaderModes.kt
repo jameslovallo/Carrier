@@ -823,7 +823,6 @@ private fun buildHighlightedText(
                         style = SpanStyle(
                             background = highlightBg,
                             color = highlightFg,
-                            fontWeight = FontWeight.SemiBold,
                         ),
                         start = localStart,
                         end = localEnd,
