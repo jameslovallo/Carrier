@@ -33,12 +33,14 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -501,9 +503,11 @@ private fun formatSummaryParagraph(sentences: List<String>): String {
 internal fun PlayPageContent(
     uiState: ArticleReaderUiState,
     speechState: SpeechState,
+    selectedVoiceName: String,
     statusBarTop: Dp,
     navBarBottom: Dp,
     onSeekToOffset: (Int) -> Unit,
+    onOpenVoicePicker: () -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -588,12 +592,59 @@ internal fun PlayPageContent(
                         val timeText = remember(article.publishedAtMillis, context) {
                             DateHeaderFormatter.compactTime(context, article.publishedAtMillis)
                         }
-                        Text(
-                            text = "${article.publisher} · $timeText",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        val voiceCd = stringResource(R.string.cd_reader_voice_selector, selectedVoiceName)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "${article.publisher} · $timeText",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button, onClick = onOpenVoicePicker)
+                                    .semantics { contentDescription = voiceCd }
+                                    .testTag("reader_voice_button"),
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = CircleShape,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.RecordVoiceOver,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = selectedVoiceName,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
                         val titleAnnotated = buildHighlightedText(
                             text = titleSegment?.text ?: article.title,
                             segmentStartOffset = titleSegment?.startOffset ?: 0,

@@ -27,9 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,9 +86,11 @@ import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import com.example.R
+import com.example.ai.ReaderVoices
 import com.example.data.remote.RemoteFeedSearchResult
 import com.example.data.remote.RemoteSubscription
 import com.example.data.remote.isGoogleNewsUrl
+import com.example.ui.components.VoicePickerSheet
 import com.example.ui.util.systemBottomInset
 import com.example.ui.util.systemTopInset
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -99,10 +104,17 @@ fun SettingsScreen(
     onPreviewFeed: (RemoteFeedSearchResult) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val systemVoices = viewModel.availableSystemVoices?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val previewingVoiceId = viewModel.previewingVoiceId?.collectAsStateWithLifecycle()?.value
+    val previewError = viewModel.previewError?.collectAsStateWithLifecycle()?.value
     val focusManager = LocalFocusManager.current
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var showVoiceSheet by remember { mutableStateOf(false) }
     var pendingUnsubscribe by remember { mutableStateOf<RemoteSubscription?>(null) }
+    val selectedVoiceName = remember(uiState.selectedVoiceId, systemVoices) {
+        ReaderVoices.displayNameFor(uiState.selectedVoiceId, systemVoices)
+    }
 
     val statusBarTop = systemTopInset()
     val navBarBottom = systemBottomInset()
@@ -194,6 +206,15 @@ fun SettingsScreen(
                         onRetry = viewModel::loadSubscriptions,
                         onRemove = { pendingUnsubscribe = it },
                     )
+
+                    ReaderVoiceCard(
+                        selectedVoiceName = selectedVoiceName,
+                        onClick = {
+                            viewModel.clearPreviewError()
+                            viewModel.loadSystemVoices()
+                            showVoiceSheet = true
+                        },
+                    )
                 }
             } else {
                 LoginForm(
@@ -208,6 +229,21 @@ fun SettingsScreen(
                         viewModel.sync()
                     },
                 )
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                ) {
+                    ReaderVoiceCard(
+                        selectedVoiceName = selectedVoiceName,
+                        onClick = {
+                            viewModel.clearPreviewError()
+                            viewModel.loadSystemVoices()
+                            showVoiceSheet = true
+                        },
+                    )
+                }
             }
         }
     }
@@ -288,6 +324,80 @@ fun SettingsScreen(
             onSubscribe = viewModel::subscribeToFeed,
             onDismiss = viewModel::dismissAddSubscriptionSheet,
         )
+    }
+    if (showVoiceSheet) {
+        val sampleText = stringResource(R.string.reader_voice_sample_text)
+        VoicePickerSheet(
+            selectedVoiceId = uiState.selectedVoiceId,
+            systemVoices = systemVoices,
+            previewingVoiceId = previewingVoiceId,
+            previewError = previewError,
+            onSelectVoice = viewModel::selectVoice,
+            onPreviewVoice = { voiceId -> viewModel.previewVoice(voiceId, sampleText) },
+            onDismiss = {
+                viewModel.stopVoicePreview()
+                viewModel.clearPreviewError()
+                showVoiceSheet = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun ReaderVoiceCard(
+    selectedVoiceName: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onClick)
+            .testTag("settings_reader_voice_card"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.RecordVoiceOver,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.settings_reader_voice_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = selectedVoiceName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

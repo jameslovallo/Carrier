@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.ai.ArticleSpeechController
 import com.example.ai.ArticleSummarizer
+import com.example.ai.ReaderVoice
+import com.example.ai.ReaderVoices
 import com.example.ai.SpeechChunkPlanner
 import com.example.ai.SpeechDocument
 import com.example.ai.SpeechState
@@ -36,6 +38,7 @@ data class ArticleReaderUiState(
     val heroImageUrl: String? = null,
     val isLoading: Boolean = true,
     val selectedMode: ReaderMode = ReaderMode.FULL_TEXT,
+    val selectedVoiceId: String = ReaderVoices.DEFAULT_VOICE_ID,
     val summaryState: SummaryState = SummaryState.Idle,
 )
 
@@ -46,21 +49,34 @@ class ArticleReaderViewModel(
     private val speechController: ArticleSpeechController,
     private val readerPreferences: ReaderPreferences,
     initialMode: ReaderMode = readerPreferences.cachedMode,
+    initialVoiceId: String = readerPreferences.cachedVoiceId,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
         ArticleReaderUiState(
             nextArticle = repository.getNextArticle(articleId),
             selectedMode = initialMode,
+            selectedVoiceId = ReaderVoices.normalizeVoiceId(initialVoiceId),
         )
     )
     val uiState: StateFlow<ArticleReaderUiState> = _uiState.asStateFlow()
 
     val speechState: StateFlow<SpeechState> = speechController.state
+    val availableSystemVoices: StateFlow<List<ReaderVoice.SystemTts>> =
+        speechController.availableSystemVoices
+    val previewingVoiceId: StateFlow<String?> = speechController.previewingVoiceId
+    val previewError: StateFlow<String?> = speechController.previewError
 
     private var summaryJob: Job? = null
 
     init {
+        speechController.setVoice(initialVoiceId)
+        viewModelScope.launch {
+            readerPreferences.selectedVoiceIdFlow.collect { voiceId ->
+                _uiState.update { it.copy(selectedVoiceId = voiceId) }
+                speechController.setVoice(voiceId)
+            }
+        }
         loadArticle()
     }
 
@@ -173,6 +189,31 @@ class ArticleReaderViewModel(
         )
     }
 
+    fun selectVoice(voiceId: String) {
+        val normalized = ReaderVoices.normalizeVoiceId(voiceId)
+        _uiState.update { it.copy(selectedVoiceId = normalized) }
+        speechController.setVoice(normalized)
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            readerPreferences.setSelectedVoiceId(normalized)
+        }
+    }
+
+    fun loadSystemVoices() {
+        speechController.loadSystemVoices()
+    }
+
+    fun previewVoice(voiceId: String, sampleText: String) {
+        speechController.previewVoice(voiceId, sampleText)
+    }
+
+    fun stopVoicePreview() {
+        speechController.stopPreview()
+    }
+
+    fun clearPreviewError() {
+        speechController.clearPreviewError()
+    }
+
     fun ensureSummaryLoaded() {
         val state = _uiState.value
         if (state.isLoading) return
@@ -216,9 +257,10 @@ class ArticleReaderViewModel(
         private val articleId: String,
         private val repository: ArticleRepository,
         private val summarizer: ArticleSummarizer,
-        private val speechController: ArticleSpeechController,
+        private val speechControllerFactory: () -> ArticleSpeechController,
         private val readerPreferences: ReaderPreferences,
         private val initialMode: ReaderMode = readerPreferences.cachedMode,
+        private val initialVoiceId: String = readerPreferences.cachedVoiceId,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -226,9 +268,10 @@ class ArticleReaderViewModel(
                 articleId = articleId,
                 repository = repository,
                 summarizer = summarizer,
-                speechController = speechController,
+                speechController = speechControllerFactory(),
                 readerPreferences = readerPreferences,
                 initialMode = initialMode,
+                initialVoiceId = initialVoiceId,
             ) as T
         }
     }

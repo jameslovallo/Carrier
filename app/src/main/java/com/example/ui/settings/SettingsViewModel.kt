@@ -3,6 +3,10 @@ package com.example.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.ai.ArticleSpeechController
+import com.example.ai.ReaderVoice
+import com.example.ai.ReaderVoices
+import com.example.data.local.ReaderPreferences
 import com.example.data.remote.RemoteFeedSearchResult
 import com.example.data.remote.RemoteSubscription
 import com.example.data.remote.isGoogleNewsUrl
@@ -42,20 +46,40 @@ data class SettingsUiState(
     val errorMessage: String? = null,
     val syncSucceeded: Boolean = false,
     val shouldNavigateBackAfterLogin: Boolean = false,
+    val selectedVoiceId: String = ReaderVoices.DEFAULT_VOICE_ID,
 )
 
 class SettingsViewModel(
     private val repository: ArticleRepository,
+    private val readerPreferences: ReaderPreferences? = null,
+    private val speechController: ArticleSpeechController? = null,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(SettingsUiState())
+    private val _uiState = MutableStateFlow(
+        SettingsUiState(
+            selectedVoiceId = readerPreferences?.cachedVoiceId ?: ReaderVoices.DEFAULT_VOICE_ID,
+        )
+    )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+
+    val availableSystemVoices: StateFlow<List<ReaderVoice.SystemTts>>? =
+        speechController?.availableSystemVoices
+    val previewingVoiceId: StateFlow<String?>? = speechController?.previewingVoiceId
+    val previewError: StateFlow<String?>? = speechController?.previewError
 
     private var feedSearchJob: Job? = null
     private var iconEnrichJob: Job? = null
     private val iconSemaphore = Semaphore(4)
 
     init {
+        if (readerPreferences != null) {
+            viewModelScope.launch {
+                readerPreferences.selectedVoiceIdFlow.collect { voiceId ->
+                    _uiState.update { it.copy(selectedVoiceId = voiceId) }
+                    speechController?.setVoice(voiceId)
+                }
+            }
+        }
         viewModelScope.launch {
             val existing = repository.getCredentials()
             val cleanUrl = existing.serverUrl.removeSuffix("/api/greader.php").trimEnd('/')
@@ -406,10 +430,50 @@ class SettingsViewModel(
         }
     }
 
-    class Factory(private val repository: ArticleRepository) : ViewModelProvider.Factory {
+    fun selectVoice(voiceId: String) {
+        val normalized = ReaderVoices.normalizeVoiceId(voiceId)
+        _uiState.update { it.copy(selectedVoiceId = normalized) }
+        speechController?.setVoice(normalized)
+        if (readerPreferences != null) {
+            viewModelScope.launch {
+                readerPreferences.setSelectedVoiceId(normalized)
+            }
+        }
+    }
+
+    fun loadSystemVoices() {
+        speechController?.loadSystemVoices()
+    }
+
+    fun previewVoice(voiceId: String, sampleText: String) {
+        speechController?.previewVoice(voiceId, sampleText)
+    }
+
+    fun stopVoicePreview() {
+        speechController?.stopPreview()
+    }
+
+    fun clearPreviewError() {
+        speechController?.clearPreviewError()
+    }
+
+    override fun onCleared() {
+        speechController?.release()
+        super.onCleared()
+    }
+
+    class Factory(
+        private val repository: ArticleRepository,
+        private val readerPreferences: ReaderPreferences? = null,
+        private val speechControllerFactory: (() -> ArticleSpeechController)? = null,
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SettingsViewModel(repository) as T
+            return SettingsViewModel(
+                repository = repository,
+                readerPreferences = readerPreferences,
+                speechController = speechControllerFactory?.invoke(),
+            ) as T
         }
     }
 }

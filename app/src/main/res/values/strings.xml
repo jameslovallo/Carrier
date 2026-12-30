@@ -118,9 +118,24 @@
     <string name="reader_summary_empty_content">Not enough article text to summarize.</string>
     <string name="reader_tts_unavailable">Text-to-speech is not available on this device.</string>
     <string name="reader_tts_error">Couldn\'t read article aloud.</string>
+    <string name="reader_tts_error_detail">Couldn\'t read article aloud: %1$s</string>
     <string name="reader_no_content">Full text couldn\'t be extracted from this article.</string>
     <string name="reader_pull_next_keep">Pull up for next</string>
     <string name="reader_pull_next_release">Release for next</string>
     <string name="reader_summary_badge">Gemini</string>
     <string name="reader_summary_footer_by">Summarized by %1$s</string>
+
+    <!-- Reader Voice Picker -->
+    <string name="reader_voice_sheet_title">Reader voice</string>
+    <string name="reader_voice_sheet_subtitle">Gemini voices use cloud audio and default to Kore. Device voices work offline.</string>
+    <string name="reader_voice_section_gemini">Gemini voices</string>
+    <string name="reader_voice_section_device">Device voices</string>
+    <string name="reader_voice_default_badge">Default</string>
+    <string name="reader_voice_loading_device">Finding device voices…</string>
+    <string name="reader_voice_sample_text">Hi, this is how your articles will sound when read aloud.</string>
+    <string name="cd_reader_voice_selector">Reader voice: %1$s. Tap to change.</string>
+    <string name="cd_preview_voice">Preview %1$s voice</string>
+    <string name="cd_stop_voice_preview">Stop %1$s preview</string>
+    <string name="settings_reader_voice_card_title">Listen mode</string>
+    <string name="settings_reader_voice_title">Reader voice</string>
 </resources>

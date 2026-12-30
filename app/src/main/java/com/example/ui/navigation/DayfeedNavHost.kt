@@ -53,6 +53,9 @@ fun DayfeedNavHost(appContainer: AppContainer) {
     val persistedReaderMode by appContainer.readerPreferences.selectedModeFlow.collectAsStateWithLifecycle(
         initialValue = appContainer.readerPreferences.cachedMode,
     )
+    val persistedVoiceId by appContainer.readerPreferences.selectedVoiceIdFlow.collectAsStateWithLifecycle(
+        initialValue = appContainer.readerPreferences.cachedVoiceId,
+    )
     var useVerticalArticleTransition by remember { mutableStateOf(false) }
     val navigateToFeedPreview: (RemoteFeedSearchResult) -> Unit = { result ->
         useVerticalArticleTransition = false
@@ -133,7 +136,16 @@ fun DayfeedNavHost(appContainer: AppContainer) {
 
         composable(ROUTE_SETTINGS) {
             val settingsViewModel: SettingsViewModel = viewModel(
-                factory = SettingsViewModel.Factory(appContainer.repository)
+                factory = SettingsViewModel.Factory(
+                    repository = appContainer.repository,
+                    readerPreferences = appContainer.readerPreferences,
+                    speechControllerFactory = {
+                        ArticleSpeechController(
+                            context = context.applicationContext,
+                            initialVoiceId = appContainer.readerPreferences.cachedVoiceId,
+                        )
+                    },
+                )
             )
             SettingsScreen(
                 viewModel = settingsViewModel,
@@ -220,9 +232,15 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                     articleId = articleId,
                     repository = appContainer.repository,
                     summarizer = appContainer.summarizer,
-                    speechController = ArticleSpeechController(context.applicationContext),
+                    speechControllerFactory = {
+                        ArticleSpeechController(
+                            context = context.applicationContext,
+                            initialVoiceId = appContainer.readerPreferences.cachedVoiceId,
+                        )
+                    },
                     readerPreferences = appContainer.readerPreferences,
                     initialMode = persistedReaderMode,
+                    initialVoiceId = persistedVoiceId,
                 ),
             )
             ArticleReaderScreen(

@@ -84,9 +84,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.ai.ReaderVoices
 import com.example.ai.SpeechState
 import com.example.data.parser.ArticleBlock
 import com.example.ui.components.RemoteArticleImage
+import com.example.ui.components.VoicePickerSheet
 import com.example.ui.util.DateHeaderFormatter
 import com.example.ui.util.systemBottomInset
 import com.example.ui.util.systemTopInset
@@ -101,11 +103,18 @@ fun ArticleReaderScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val speechState by viewModel.speechState.collectAsStateWithLifecycle()
+    val availableSystemVoices by viewModel.availableSystemVoices.collectAsStateWithLifecycle()
+    val previewingVoiceId by viewModel.previewingVoiceId.collectAsStateWithLifecycle()
+    val previewError by viewModel.previewError.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    var showVoiceSheet by remember { mutableStateOf(false) }
+    val selectedVoiceName = remember(uiState.selectedVoiceId, availableSystemVoices) {
+        ReaderVoices.displayNameFor(uiState.selectedVoiceId, availableSystemVoices)
+    }
 
     val pagerState = rememberPagerState(
         initialPage = uiState.selectedMode.ordinal,
@@ -139,13 +148,18 @@ fun ArticleReaderScreen(
     }
 
     LaunchedEffect(speechState) {
-        when (speechState) {
+        when (val state = speechState) {
             SpeechState.Unavailable -> snackbarHostState.showSnackbar(
                 context.getString(R.string.reader_tts_unavailable)
             )
-            SpeechState.Error -> snackbarHostState.showSnackbar(
-                context.getString(R.string.reader_tts_error)
-            )
+            is SpeechState.Error -> {
+                val msg = if (!state.message.isNullOrBlank()) {
+                    context.getString(R.string.reader_tts_error_detail, state.message)
+                } else {
+                    context.getString(R.string.reader_tts_error)
+                }
+                snackbarHostState.showSnackbar(msg)
+            }
             else -> Unit
         }
     }
@@ -269,9 +283,15 @@ fun ArticleReaderScreen(
                         ReaderMode.PLAY -> PlayPageContent(
                             uiState = uiState,
                             speechState = speechState,
+                            selectedVoiceName = selectedVoiceName,
                             statusBarTop = statusBarTop,
                             navBarBottom = navBarBottom,
                             onSeekToOffset = viewModel::seekToSegment,
+                            onOpenVoicePicker = {
+                                viewModel.clearPreviewError()
+                                viewModel.loadSystemVoices()
+                                showVoiceSheet = true
+                            },
                         )
                     }
                 }
@@ -428,6 +448,27 @@ fun ArticleReaderScreen(
                 }
             }
         }
+    }
+
+    if (showVoiceSheet) {
+        val sampleText = stringResource(R.string.reader_voice_sample_text)
+        VoicePickerSheet(
+            selectedVoiceId = uiState.selectedVoiceId,
+            systemVoices = availableSystemVoices,
+            previewingVoiceId = previewingVoiceId,
+            previewError = previewError,
+            onSelectVoice = { voiceId ->
+                viewModel.selectVoice(voiceId)
+            },
+            onPreviewVoice = { voiceId ->
+                viewModel.previewVoice(voiceId, sampleText)
+            },
+            onDismiss = {
+                viewModel.stopVoicePreview()
+                viewModel.clearPreviewError()
+                showVoiceSheet = false
+            },
+        )
     }
 }
 
