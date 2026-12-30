@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import android.content.Context
 import com.example.ai.ArticleSummarizer
+import com.example.ai.BriefingPlayerController
 import com.example.ai.GeminiApiSummarizer
 import com.example.ai.ensureFirebaseAppInitialized
 import com.example.data.local.CredentialStore
@@ -25,6 +26,12 @@ class AppContainer(context: Context) {
         credentialStore = credentialStore,
         freshRssClient = freshRssClient,
         contentParser = contentParser,
+    )
+    val briefingPlayer: BriefingPlayerController = BriefingPlayerController(
+        context = context.applicationContext,
+        repository = repository,
+        summarizer = summarizer,
+        readerPreferences = readerPreferences,
     )
 }
 

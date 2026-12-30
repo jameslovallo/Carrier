@@ -5,11 +5,14 @@ import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -21,6 +24,7 @@ import androidx.navigation.navArgument
 import com.example.AppContainer
 import com.example.ai.ArticleSpeechController
 import com.example.data.remote.RemoteFeedSearchResult
+import com.example.ui.feed.BriefingNowPlayingOverlay
 import com.example.ui.feed.FeedScreen
 import com.example.ui.feed.FeedViewModel
 import com.example.ui.preview.FeedPreviewScreen
@@ -56,6 +60,11 @@ fun DayfeedNavHost(appContainer: AppContainer) {
     val persistedVoiceId by appContainer.readerPreferences.selectedVoiceIdFlow.collectAsStateWithLifecycle(
         initialValue = appContainer.readerPreferences.cachedVoiceId,
     )
+    val briefingUiState by appContainer.briefingPlayer.uiState.collectAsStateWithLifecycle()
+    val briefingSpeechState by appContainer.briefingPlayer.speechState.collectAsStateWithLifecycle()
+    val briefingSystemVoices by appContainer.briefingPlayer.availableSystemVoices.collectAsStateWithLifecycle()
+    val briefingPreviewingVoiceId by appContainer.briefingPlayer.previewingVoiceId.collectAsStateWithLifecycle()
+    val briefingPreviewError by appContainer.briefingPlayer.previewError.collectAsStateWithLifecycle()
     var useVerticalArticleTransition by remember { mutableStateOf(false) }
     val navigateToFeedPreview: (RemoteFeedSearchResult) -> Unit = { result ->
         useVerticalArticleTransition = false
@@ -68,46 +77,53 @@ fun DayfeedNavHost(appContainer: AppContainer) {
         )
     }
 
-    NavHost(
-        navController = navController,
-        startDestination = ROUTE_FEED,
-        enterTransition = {
-            fadeIn(animationSpec = tween(220)) +
-                slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Start, tween(260))
-        },
-        exitTransition = {
-            fadeOut(animationSpec = tween(180))
-        },
-        popEnterTransition = {
-            fadeIn(animationSpec = tween(220))
-        },
-        popExitTransition = {
-            fadeOut(animationSpec = tween(180)) +
-                slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.End, tween(240))
-        },
-    ) {
-        composable(ROUTE_FEED) {
-            val feedViewModel: FeedViewModel = viewModel(
-                factory = FeedViewModel.Factory(appContainer.repository)
-            )
-            FeedScreen(
-                viewModel = feedViewModel,
-                onOpenArticle = { id ->
-                    useVerticalArticleTransition = false
-                    navController.navigate("$ROUTE_ARTICLE/${Uri.encode(id)}")
-                },
-                onOpenSaved = {
-                    navController.navigate(ROUTE_SAVED)
-                },
-                onOpenSearch = {
-                    navController.navigate(ROUTE_SEARCH)
-                },
-                onOpenSettings = {
-                    navController.navigate(ROUTE_SETTINGS)
-                },
-                onPreviewFeed = navigateToFeedPreview,
-            )
-        }
+    Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(
+            navController = navController,
+            startDestination = ROUTE_FEED,
+            enterTransition = {
+                fadeIn(animationSpec = tween(220)) +
+                    slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Start, tween(260))
+            },
+            exitTransition = {
+                fadeOut(animationSpec = tween(180))
+            },
+            popEnterTransition = {
+                fadeIn(animationSpec = tween(220))
+            },
+            popExitTransition = {
+                fadeOut(animationSpec = tween(180)) +
+                    slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.End, tween(240))
+            },
+        ) {
+            composable(ROUTE_FEED) {
+                val feedViewModel: FeedViewModel = viewModel(
+                    factory = FeedViewModel.Factory(appContainer.repository)
+                )
+                FeedScreen(
+                    viewModel = feedViewModel,
+                    onOpenArticle = { id ->
+                        useVerticalArticleTransition = false
+                        navController.navigate("$ROUTE_ARTICLE/${Uri.encode(id)}")
+                    },
+                    onOpenSaved = {
+                        navController.navigate(ROUTE_SAVED)
+                    },
+                    onOpenSearch = {
+                        navController.navigate(ROUTE_SEARCH)
+                    },
+                    onOpenSettings = {
+                        navController.navigate(ROUTE_SETTINGS)
+                    },
+                    onPreviewFeed = navigateToFeedPreview,
+                    briefingUiState = briefingUiState,
+                    briefingSpeechState = briefingSpeechState,
+                    onOpenBriefing = { articles ->
+                        appContainer.briefingPlayer.openOrStart(articles)
+                    },
+                    onConsumeBriefingScroll = appContainer.briefingPlayer::consumeScrollRequest,
+                )
+            }
 
         composable(ROUTE_SEARCH) {
             val searchViewModel: FeedSearchViewModel = viewModel(
@@ -256,8 +272,31 @@ fun DayfeedNavHost(appContainer: AppContainer) {
                         launchSingleTop = true
                     }
                 },
+                onBeforePlayAudio = {
+                    appContainer.briefingPlayer.pause()
+                },
             )
         }
+        }
+
+        BriefingNowPlayingOverlay(
+            uiState = briefingUiState,
+            speechState = briefingSpeechState,
+            systemVoices = briefingSystemVoices,
+            previewingVoiceId = briefingPreviewingVoiceId,
+            previewError = briefingPreviewError,
+            onTogglePlayPause = appContainer.briefingPlayer::togglePlayPause,
+            onSkipPrevious = appContainer.briefingPlayer::skipPrevious,
+            onSkipNext = appContainer.briefingPlayer::skipNext,
+            onRetry = appContainer.briefingPlayer::retryCurrent,
+            onSelectVoice = appContainer.briefingPlayer::selectVoice,
+            onLoadSystemVoices = appContainer.briefingPlayer::loadSystemVoices,
+            onPreviewVoice = appContainer.briefingPlayer::previewVoice,
+            onStopVoicePreview = appContainer.briefingPlayer::stopVoicePreview,
+            onClearPreviewError = appContainer.briefingPlayer::clearPreviewError,
+            onDismiss = appContainer.briefingPlayer::dismissSheet,
+            onStopAndClose = appContainer.briefingPlayer::stopAndClose,
+        )
     }
 }
 

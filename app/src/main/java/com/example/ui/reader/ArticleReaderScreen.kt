@@ -100,6 +100,7 @@ fun ArticleReaderScreen(
     viewModel: ArticleReaderViewModel,
     onBack: () -> Unit,
     onOpenNextArticle: (String) -> Unit = {},
+    onBeforePlayAudio: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val speechState by viewModel.speechState.collectAsStateWithLifecycle()
@@ -126,6 +127,7 @@ fun ArticleReaderScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { _ ->
         // Proceed regardless; MediaSession still works for Bluetooth/headset controls if denied.
+        onBeforePlayAudio()
         viewModel.toggleReadAloud()
     }
 
@@ -286,7 +288,10 @@ fun ArticleReaderScreen(
                             selectedVoiceName = selectedVoiceName,
                             statusBarTop = statusBarTop,
                             navBarBottom = navBarBottom,
-                            onSeekToOffset = viewModel::seekToSegment,
+                            onSeekToOffset = { offset ->
+                                onBeforePlayAudio()
+                                viewModel.seekToSegment(offset)
+                            },
                             onOpenVoicePicker = {
                                 viewModel.clearPreviewError()
                                 viewModel.loadSystemVoices()
@@ -411,6 +416,7 @@ fun ArticleReaderScreen(
                                     ) {
                                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                     } else {
+                                        onBeforePlayAudio()
                                         viewModel.toggleReadAloud()
                                     }
                                 },

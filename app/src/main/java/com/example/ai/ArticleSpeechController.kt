@@ -318,6 +318,12 @@ class ArticleSpeechController(
     private val _previewError = MutableStateFlow<String?>(null)
     val previewError: StateFlow<String?> = _previewError.asStateFlow()
 
+    var onNaturalCompletion: (() -> Unit)? = null
+    var onSkipNext: (() -> Unit)? = null
+    var onSkipPrevious: (() -> Unit)? = null
+    var onMediaStopRequested: (() -> Unit)? = null
+    var keepSessionAliveOnNaturalCompletion: Boolean = false
+
     private val initTimeoutRunnable = Runnable {
         if (!isReleased && !isInitialized && pendingStart) {
             tryNextEngineOrFail()
@@ -367,7 +373,12 @@ class ArticleSpeechController(
                         togglePlayPause(currentDocument, currentPublisher)
                     }
                 }
-                ACTION_STOP -> stopAndReset()
+                ACTION_NEXT -> onSkipNext?.invoke()
+                ACTION_PREVIOUS -> onSkipPrevious?.invoke()
+                ACTION_STOP -> {
+                    onMediaStopRequested?.invoke()
+                    stopAndReset()
+                }
                 AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
                     if (_state.value is SpeechState.Playing) {
                         pause()
@@ -795,7 +806,7 @@ class ArticleSpeechController(
 
                 override fun onCompleted() {
                     if (isReleased || !activePlaybackUsesGemini) return
-                    stopAndResetInternal()
+                    handleNaturalCompletion()
                 }
 
                 override fun onError(message: String) {
@@ -1098,7 +1109,7 @@ class ArticleSpeechController(
                     }
                     completedUtterancesInRun++
                     if (completedUtterancesInRun >= totalUtterancesInRun) {
-                        stopAndResetInternal()
+                        handleNaturalCompletion()
                     }
                 }
             }
@@ -1150,6 +1161,38 @@ class ArticleSpeechController(
         unregisterActionReceiver()
         releaseMediaSession()
         _state.value = SpeechState.Error()
+    }
+
+    private fun handleNaturalCompletion() {
+        val callback = onNaturalCompletion
+        if (keepSessionAliveOnNaturalCompletion && callback != null) {
+            stopFallbackTimer()
+            sessionId = ""
+            activeUtteranceId = ""
+            currentCharOffset = 0
+            currentHighlightStart = -1
+            currentHighlightEnd = -1
+            _state.value = SpeechState.Idle
+            callback()
+        } else {
+            stopAndResetInternal()
+            callback?.invoke()
+        }
+    }
+
+    /**
+     * Publishes metadata and buffering state on the active MediaSession while preparing the next
+     * briefing track (e.g., generating its summary) so lock-screen and headset controls stay alive.
+     */
+    fun showPreparingMetadata(title: String, subtitle: String) {
+        mainHandler.post {
+            currentTitle = title
+            currentPublisher = subtitle.ifBlank { appContext.getString(R.string.app_name) }
+            ensureMediaSession()
+            updateMediaMetadata()
+            updateMediaSessionState(PlaybackState.STATE_BUFFERING, 0f)
+            updateNotification(isPlaying = true)
+        }
     }
 
     private fun scheduleFallbackWordTimer() {
@@ -1280,7 +1323,16 @@ class ArticleSpeechController(
                         pause()
                     }
 
+                    override fun onSkipToNext() {
+                        onSkipNext?.invoke()
+                    }
+
+                    override fun onSkipToPrevious() {
+                        onSkipPrevious?.invoke()
+                    }
+
                     override fun onStop() {
+                        onMediaStopRequested?.invoke()
                         stopAndReset()
                     }
                 })
@@ -1329,10 +1381,16 @@ class ArticleSpeechController(
         val session = mediaSession ?: return
         val estimatedDurationMs = estimateDurationMillis(fullText.length)
         val positionMs = (estimatedDurationMs * progress.coerceIn(0f, 1f)).toLong()
-        val actions = PlaybackState.ACTION_PLAY or
+        var actions = PlaybackState.ACTION_PLAY or
             PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_PLAY_PAUSE or
             PlaybackState.ACTION_STOP
+        if (onSkipNext != null) {
+            actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
+        }
+        if (onSkipPrevious != null) {
+            actions = actions or PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        }
 
         val state = PlaybackState.Builder()
             .setActions(actions)
@@ -1370,8 +1428,9 @@ class ArticleSpeechController(
         val playPauseIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val playPauseLabel = appContext.getString(if (isPlaying) R.string.reader_pause else R.string.reader_resume)
         val stopLabel = appContext.getString(R.string.reader_stop)
+        val hasNext = onSkipNext != null
 
-        val notification = Notification.Builder(appContext, MEDIA_CHANNEL_ID)
+        val builder = Notification.Builder(appContext, MEDIA_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(currentTitle)
             .setContentText(currentPublisher)
@@ -1380,15 +1439,37 @@ class ArticleSpeechController(
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(Notification.Action.Builder(playPauseIcon, playPauseLabel, playPauseIntent).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, stopLabel, stopIntent).build())
-            .setStyle(
+
+        if (hasNext) {
+            val nextIntent = PendingIntent.getBroadcast(
+                appContext,
+                4,
+                Intent(ACTION_NEXT).setPackage(appContext.packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_next,
+                    appContext.getString(R.string.briefing_next),
+                    nextIntent,
+                ).build()
+            )
+            builder.addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, stopLabel, stopIntent).build())
+            builder.setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(session.sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2)
+            )
+        } else {
+            builder.addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, stopLabel, stopIntent).build())
+            builder.setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(session.sessionToken)
                     .setShowActionsInCompactView(0, 1)
             )
-            .build()
+        }
 
-        runCatching { notificationManager.notify(NOTIFICATION_ID, notification) }
+        runCatching { notificationManager.notify(NOTIFICATION_ID, builder.build()) }
     }
 
     private fun cancelNotification() {
@@ -1420,6 +1501,8 @@ class ArticleSpeechController(
         if (receiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(ACTION_PLAY_PAUSE)
+            addAction(ACTION_NEXT)
+            addAction(ACTION_PREVIOUS)
             addAction(ACTION_STOP)
             addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         }
@@ -1471,6 +1554,8 @@ class ArticleSpeechController(
         private const val GEMINI_CHUNK_CHARS = 480
         private const val PREVIEW_UTTERANCE_PREFIX = "preview|"
         private const val ACTION_PLAY_PAUSE = "com.example.action.DAYFEED_MEDIA_PLAY_PAUSE"
+        private const val ACTION_NEXT = "com.example.action.DAYFEED_MEDIA_NEXT"
+        private const val ACTION_PREVIOUS = "com.example.action.DAYFEED_MEDIA_PREVIOUS"
         private const val ACTION_STOP = "com.example.action.DAYFEED_MEDIA_STOP"
     }
 }
