@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.content.Context
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -64,7 +65,9 @@ interface ArticleSummarizer {
  * with split-timeout automatic failover to `gemini-3.5-flash-lite` (ThinkingLevel.MINIMAL) on
  * transient availability failures only.
  */
-class GeminiApiSummarizer : ArticleSummarizer {
+class GeminiApiSummarizer(
+    private val appContext: Context? = null,
+) : ArticleSummarizer {
 
     private val sharedSystemInstruction by lazy {
         content {
@@ -101,6 +104,16 @@ class GeminiApiSummarizer : ArticleSummarizer {
         }
 
         emit(SummaryState.Summarizing)
+
+        if (appContext != null && ensureFirebaseAppInitialized(appContext) == null) {
+            emit(
+                SummaryState.Error(
+                    "Firebase isn't configured in this build. Please reinstall the latest build " +
+                        "that includes google-services.json.",
+                ),
+            )
+            return@flow
+        }
 
         try {
             val finalSummary = try {

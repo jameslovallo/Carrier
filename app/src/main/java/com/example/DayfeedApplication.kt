@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import com.example.ai.ArticleSummarizer
 import com.example.ai.GeminiApiSummarizer
+import com.example.ai.ensureFirebaseAppInitialized
 import com.example.data.local.CredentialStore
 import com.example.data.local.DayfeedDatabase
 import com.example.data.local.ReaderPreferences
@@ -18,7 +19,7 @@ class AppContainer(context: Context) {
     val readerPreferences: ReaderPreferences = ReaderPreferences(context)
     val freshRssClient: FreshRssClient = FreshRssClient()
     val contentParser: ArticleContentParser = ArticleContentParser()
-    val summarizer: ArticleSummarizer = GeminiApiSummarizer()
+    val summarizer: ArticleSummarizer = GeminiApiSummarizer(context.applicationContext)
     val repository: ArticleRepository = ArticleRepository(
         articleDao = database.articleDao(),
         credentialStore = credentialStore,
@@ -33,6 +34,7 @@ class DayfeedApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ensureFirebaseAppInitialized(this)
         container = AppContainer(this)
         FreshRssSyncWorker.schedulePeriodicSync(this)
     }
