@@ -238,6 +238,7 @@ fun FeedScreen(
         },
     ) { _ ->
         Box(modifier = Modifier.fillMaxSize()) {
+            val showCenteredLoading = !uiState.hasLoadedInitialState || uiState.isInitialSyncPending
             PullToRefreshBox(
                 isRefreshing = uiState.isRefreshing,
                 onRefresh = onTriggerRefresh,
@@ -246,7 +247,7 @@ fun FeedScreen(
                     .fillMaxSize()
                     .testTag("feed_pull_refresh"),
                 indicator = {
-                    if (!uiState.isInitialSyncPending &&
+                    if (!showCenteredLoading &&
                         (uiState.isRefreshing || pullState.distanceFraction > 0.05f)
                     ) {
                         PullToRefreshDefaults.Indicator(
@@ -263,9 +264,7 @@ fun FeedScreen(
                 },
             ) {
                 when {
-                    !uiState.hasLoadedInitialState ||
-                        uiState.isInitialSyncPending ||
-                        (uiState.articles.isEmpty() && uiState.isRefreshing) -> {
+                    showCenteredLoading -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -290,7 +289,7 @@ fun FeedScreen(
                         )
                     }
 
-                    uiState.hasLoadedInitialState && uiState.articles.isEmpty() && uiState.isConfigured && !uiState.isRefreshing -> {
+                    uiState.hasLoadedInitialState && uiState.articles.isEmpty() && uiState.isConfigured -> {
                         PullUpToRefreshBox(
                             isRefreshing = uiState.isRefreshing,
                             onRefresh = onTriggerRefresh,
