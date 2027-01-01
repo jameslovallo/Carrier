@@ -64,6 +64,7 @@ class ArticleReaderViewModel(
     val speechState: StateFlow<SpeechState> = speechController.state
     val availableSystemVoices: StateFlow<List<ReaderVoice.SystemTts>> =
         speechController.availableSystemVoices
+    val voicesLoaded: StateFlow<Boolean> = speechController.voicesLoaded
     val previewingVoiceId: StateFlow<String?> = speechController.previewingVoiceId
     val previewError: StateFlow<String?> = speechController.previewError
 
@@ -124,11 +125,9 @@ class ArticleReaderViewModel(
                     )
                 }
                 repository.markRead(articleId)
-                // Kick off the summary quietly in the background while the user reads so the
-                // Summary mode is already ready (or streaming) when selected.
-                if (cachedBullets == null && loaded.plainText.isNotBlank()) {
-                    ensureSummaryLoaded()
-                } else if (_uiState.value.selectedMode == ReaderMode.SUMMARY) {
+                // Only generate an on-device summary when the user explicitly opens Review mode.
+                if (_uiState.value.selectedMode == ReaderMode.SUMMARY && cachedBullets == null) {
+                    summarizer.warmUp()
                     ensureSummaryLoaded()
                 }
             } else {
@@ -149,6 +148,9 @@ class ArticleReaderViewModel(
             speechController.stopAndReset()
         }
         if (mode == ReaderMode.SUMMARY) {
+            if (_uiState.value.summaryState !is SummaryState.Ready) {
+                summarizer.warmUp()
+            }
             ensureSummaryLoaded()
         }
     }

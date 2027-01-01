@@ -2,54 +2,33 @@ package com.example.ai
 
 import android.content.Context
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
+import com.google.mlkit.genai.common.DownloadCallback
+import com.google.mlkit.genai.common.FeatureStatus
+import com.google.mlkit.genai.common.GenAiException
+import com.google.mlkit.genai.summarization.Summarization
+import com.google.mlkit.genai.summarization.SummarizationRequest
+import com.google.mlkit.genai.summarization.Summarizer
+import com.google.mlkit.genai.summarization.SummarizerOptions
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
-private const val TAG = "GeminiApiSummarizer"
-private const val PRIMARY_MODEL_NAME = "gemini-3.5-flash-lite"
-private const val FALLBACK_MODEL_NAME = "gemini-4-hydrogen"
-private const val PRIMARY_TIMEOUT_MS = 12_000L
-private const val FALLBACK_TIMEOUT_MS = 20_000L
+private const val TAG = "OnDeviceSummarizer"
 private const val MIN_INPUT_CHARS = 120
-internal const val MAX_ARTICLE_CHARS = 8_000
-
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
-)
-
-private const val SYSTEM_INSTRUCTION_TEXT =
-    "You summarize news and blog articles for busy readers. Write exactly 2 concise, clear, " +
-        "neutral sentences that capture the core takeaway and key detail. Use plain text only—" +
-        "no bullet points, no markdown, no title, and no preamble. Rely only on the provided text."
+internal const val MAX_ON_DEVICE_INPUT_CHARS = 12_000
 
 sealed interface SummaryState {
     data object Idle : SummaryState
-    data object Summarizing : SummaryState
+    data class Summarizing(val statusMessage: String? = null) : SummaryState
     data class Streaming(val bullets: List<String>) : SummaryState
     data class Ready(val bullets: List<String>) : SummaryState
     data object EmptyContent : SummaryState
@@ -58,175 +37,281 @@ sealed interface SummaryState {
 
 interface ArticleSummarizer {
     fun summarize(articleTitle: String, articleText: String): Flow<SummaryState>
+    fun warmUp() {}
+    fun close() {}
 }
 
 /**
- * Summarizes articles via Firebase AI Logic using ultra-fast Gemini (`gemini-3.5-flash-lite`,
- * ThinkingLevel.MINIMAL) with split-timeout automatic failover to `gemini-4-hydrogen`
- * (ThinkingLevel.LOW) on transient availability failures only.
+ * Optimized on-device article summarizer backed by ML Kit GenAI Summarization (Gemini Nano via
+ * AICore). Reuses a single bound client, pre-warms the inference engine on demand when opening
+ * Review mode, trims long inputs at clean boundaries to minimize prefill latency, and streams
+ * partial bullets as they are generated.
  */
-class GeminiApiSummarizer(
-    private val appContext: Context? = null,
+class OnDeviceSummarizer(
+    context: Context,
 ) : ArticleSummarizer {
 
-    private val sharedSystemInstruction by lazy {
-        content {
-            text(SYSTEM_INSTRUCTION_TEXT)
+    private val appContext = context.applicationContext
+    private val clientMutex = Mutex()
+    private val inferenceMutex = Mutex()
+
+    @Volatile
+    private var cachedLanguage: Int? = null
+
+    @Volatile
+    private var cachedClient: Summarizer? = null
+
+    @Volatile
+    private var isEnginePrepared: Boolean = false
+
+    private suspend fun getOrCreateClient(language: Int): Summarizer = clientMutex.withLock {
+        val existing = cachedClient
+        if (existing != null && cachedLanguage == language) {
+            return@withLock existing
+        }
+        runCatching { existing?.close() }
+        val options = SummarizerOptions.builder(appContext)
+            .setInputType(SummarizerOptions.InputType.ARTICLE)
+            .setOutputType(SummarizerOptions.OutputType.TWO_BULLETS)
+            .setLanguage(language)
+            .build()
+        val created = Summarization.getClient(options)
+        cachedLanguage = language
+        cachedClient = created
+        isEnginePrepared = false
+        created
+    }
+
+    override fun warmUp() {
+        // Pre-warm only when a client is already bound to avoid waking AICore unnecessarily.
+        val language = resolveSummarizerLanguage(Locale.getDefault())
+        val client = cachedClient?.takeIf { cachedLanguage == language } ?: return
+        if (isEnginePrepared) return
+        runCatching {
+            client.prepareInferenceEngine()
+            isEnginePrepared = true
         }
     }
 
-    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                maxOutputTokens = 256
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            },
-            systemInstruction = sharedSystemInstruction,
-        )
-
-    private val primaryModel by lazy {
-        createModel(modelName = PRIMARY_MODEL_NAME, level = ThinkingLevel.MINIMAL)
-    }
-
-    private val fallbackModel by lazy {
-        // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400.
-        createModel(modelName = FALLBACK_MODEL_NAME, level = ThinkingLevel.LOW)
-    }
-
-    override fun summarize(articleTitle: String, articleText: String): Flow<SummaryState> = flow {
-        val prompt = buildSummaryPrompt(articleTitle, articleText)
-        if (prompt == null) {
-            emit(SummaryState.EmptyContent)
-            return@flow
+    override fun summarize(articleTitle: String, articleText: String): Flow<SummaryState> = channelFlow {
+        val preparedInput = prepareOnDeviceInput(articleTitle, articleText)
+        if (preparedInput == null) {
+            send(SummaryState.EmptyContent)
+            return@channelFlow
         }
 
-        emit(SummaryState.Summarizing)
+        send(SummaryState.Summarizing())
 
-        if (appContext != null && ensureFirebaseAppInitialized(appContext) == null) {
-            emit(
-                SummaryState.Error(
-                    "Firebase isn't configured in this build. Please reinstall the latest build " +
-                        "that includes google-services.json.",
-                ),
-            )
-            return@flow
-        }
-
-        try {
-            val finalSummary = try {
-                streamWithTimeout(primaryModel, prompt, PRIMARY_TIMEOUT_MS) { partial ->
-                    emit(SummaryState.Streaming(listOf(partial)))
-                }
-            } catch (e: TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
-                emit(SummaryState.Summarizing)
-                streamWithTimeout(fallbackModel, prompt, FALLBACK_TIMEOUT_MS) { partial ->
-                    emit(SummaryState.Streaming(listOf(partial)))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (!isTransientAiFailure(e)) {
-                    throw e
-                }
-                Log.w(TAG, "Primary model hit transient error; falling back", e)
-                emit(SummaryState.Summarizing)
-                streamWithTimeout(fallbackModel, prompt, FALLBACK_TIMEOUT_MS) { partial ->
-                    emit(SummaryState.Streaming(listOf(partial)))
-                }
-            }
-
-            if (finalSummary.isNotBlank()) {
-                emit(SummaryState.Ready(listOf(finalSummary)))
-            } else {
-                emit(SummaryState.Error("Gemini returned an empty summary."))
-            }
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Summary generation timed out after fallback attempt", e)
-            emit(SummaryState.Error("Summary timed out. Please try again."))
+        val language = resolveSummarizerLanguage(Locale.getDefault())
+        val summarizer = try {
+            getOrCreateClient(language)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Gemini summary generation failed", e)
-            emit(SummaryState.Error(e.localizedMessage ?: "Couldn't generate summary."))
+            Log.e(TAG, "Failed to initialize on-device summarizer", e)
+            send(SummaryState.Error(formatGenAiErrorMessage(e)))
+            return@channelFlow
+        }
+
+        try {
+            inferenceMutex.withLock {
+                when (val status = summarizer.checkFeatureStatus().await()) {
+                    FeatureStatus.UNAVAILABLE -> {
+                        send(
+                            SummaryState.Error(
+                                "On-device summarization isn't supported on this device."
+                            )
+                        )
+                        return@withLock
+                    }
+
+                    FeatureStatus.DOWNLOADABLE -> {
+                        send(SummaryState.Summarizing("Downloading on-device model…"))
+                        downloadModel(summarizer) { percent ->
+                            trySend(SummaryState.Summarizing("Downloading on-device model… ($percent%)"))
+                        }
+                    }
+
+                    FeatureStatus.DOWNLOADING -> {
+                        send(SummaryState.Summarizing("Finishing on-device model download…"))
+                    }
+
+                    FeatureStatus.AVAILABLE -> Unit
+                }
+
+                if (!isEnginePrepared) {
+                    runCatching {
+                        summarizer.prepareInferenceEngine().await()
+                        isEnginePrepared = true
+                    }.onFailure { err ->
+                        Log.w(TAG, "prepareInferenceEngine skipped or failed", err)
+                    }
+                }
+
+                val request = SummarizationRequest.builder(preparedInput).build()
+                val streamed = StringBuilder()
+
+                val result = summarizer.runInference(request) { newText ->
+                    if (newText.isNotEmpty()) {
+                        val partial = synchronized(streamed) {
+                            streamed.append(newText)
+                            streamed.toString()
+                        }
+                        val partialBullets = parseOnDeviceBullets(partial)
+                        if (partialBullets.isNotEmpty()) {
+                            trySend(SummaryState.Streaming(partialBullets))
+                        }
+                    }
+                }.await()
+
+                val finalRaw = result.summary?.takeIf { it.isNotBlank() } ?: synchronized(streamed) {
+                    streamed.toString()
+                }
+                val bullets = parseOnDeviceBullets(finalRaw)
+                if (bullets.isNotEmpty()) {
+                    send(SummaryState.Ready(bullets))
+                } else {
+                    send(SummaryState.Error("The on-device model returned an empty summary."))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "On-device summarization failed", e)
+            send(SummaryState.Error(formatGenAiErrorMessage(e)))
+        }
+    }.flowOn(Dispatchers.Default)
+
+    private suspend fun downloadModel(
+        summarizer: Summarizer,
+        onProgressPercent: (Int) -> Unit,
+    ) = suspendCancellableCoroutine<Unit> { continuation ->
+        var totalBytes = 0L
+        val future = summarizer.downloadFeature(object : DownloadCallback {
+            override fun onDownloadStarted(bytesToDownload: Long) {
+                totalBytes = bytesToDownload.coerceAtLeast(0L)
+            }
+
+            override fun onDownloadProgress(totalBytesDownloaded: Long) {
+                if (totalBytes > 0L) {
+                    val percent = ((totalBytesDownloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                    onProgressPercent(percent)
+                }
+            }
+
+            override fun onDownloadCompleted() {
+                if (continuation.isActive) {
+                    continuation.resume(Unit)
+                }
+            }
+
+            override fun onDownloadFailed(e: GenAiException) {
+                if (continuation.isActive) {
+                    continuation.resumeWithException(e)
+                }
+            }
+        })
+        continuation.invokeOnCancellation {
+            runCatching { future.cancel(true) }
         }
     }
 
-    private suspend fun streamWithTimeout(
-        model: GenerativeModel,
-        prompt: String,
-        timeoutMs: Long,
-        onPartial: suspend (String) -> Unit,
-    ): String = withTimeout(timeoutMs) {
-        val accumulated = StringBuilder()
-        model.generateContentStream(prompt).collect { chunk ->
-            val delta = chunk.text
-            if (!delta.isNullOrEmpty()) {
-                accumulated.append(delta)
-                val clean = cleanSummaryOutput(accumulated.toString())
-                if (clean.isNotEmpty()) {
-                    onPartial(clean)
-                }
-            }
-        }
-        cleanSummaryOutput(accumulated.toString())
+    override fun close() {
+        runCatching { cachedClient?.close() }
+        cachedClient = null
+        cachedLanguage = null
+        isEnginePrepared = false
     }
 }
 
-internal fun buildSummaryPrompt(articleTitle: String, articleText: String): String? {
-    val cleanTitle = articleTitle.trim()
+internal fun resolveSummarizerLanguage(locale: Locale): Int {
+    return when (locale.language.lowercase(Locale.ROOT)) {
+        "ja" -> SummarizerOptions.Language.JAPANESE
+        "ko" -> SummarizerOptions.Language.KOREAN
+        else -> SummarizerOptions.Language.ENGLISH
+    }
+}
+
+/**
+ * Normalizes whitespace and trims long article bodies at a clean sentence or word boundary so
+ * Gemini Nano prefill stays fast while keeping the headline and core opening sections intact.
+ */
+internal fun prepareOnDeviceInput(
+    articleTitle: String,
+    articleText: String,
+    maxChars: Int = MAX_ON_DEVICE_INPUT_CHARS,
+): String? {
+    val cleanTitle = articleTitle.replace(Regex("\\s+"), " ").trim()
     val cleanBody = articleText
-        .replace(Regex("\\s+"), " ")
+        .replace(Regex("[ \\t\\r]+"), " ")
+        .replace(Regex("\\n{3,}"), "\n\n")
         .trim()
+
     val combinedLength = cleanTitle.length + cleanBody.length
     if (cleanBody.length < MIN_INPUT_CHARS && combinedLength < MIN_INPUT_CHARS) {
         return null
     }
-    val truncatedBody = if (cleanBody.length > MAX_ARTICLE_CHARS) {
-        val slice = cleanBody.take(MAX_ARTICLE_CHARS)
-        val lastBoundary = slice.lastIndexOf(' ')
-        if (lastBoundary > MAX_ARTICLE_CHARS / 2) slice.substring(0, lastBoundary).trimEnd() else slice
+
+    val headerPrefix = if (cleanTitle.isNotEmpty()) "$cleanTitle\n\n" else ""
+    val bodyBudget = (maxChars - headerPrefix.length).coerceAtLeast(MIN_INPUT_CHARS)
+    val truncatedBody = if (cleanBody.length > bodyBudget) {
+        val slice = cleanBody.take(bodyBudget)
+        val sentenceEnd = maxOf(
+            slice.lastIndexOf(". "),
+            slice.lastIndexOf("! "),
+            slice.lastIndexOf("? "),
+            slice.lastIndexOf('\n'),
+        )
+        if (sentenceEnd > bodyBudget * 0.65) {
+            slice.substring(0, sentenceEnd + 1).trimEnd()
+        } else {
+            val lastSpace = slice.lastIndexOf(' ')
+            if (lastSpace > bodyBudget / 2) slice.substring(0, lastSpace).trimEnd() else slice.trimEnd()
+        }
     } else {
         cleanBody
     }
-    return buildString {
-        if (cleanTitle.isNotEmpty()) {
-            append("Title: ")
-            append(cleanTitle)
-            append("\n\n")
+
+    return (headerPrefix + truncatedBody).trim().ifEmpty { null }
+}
+
+/**
+ * Strips markdown bullet markers (`* `, `- `, `• `) emitted by ML Kit GenAI Summarization into
+ * clean display sentences.
+ */
+internal fun parseOnDeviceBullets(raw: String): List<String> {
+    val normalized = raw.replace("\r\n", "\n").trim()
+    if (normalized.isEmpty()) return emptyList()
+
+    val lines = normalized
+        .lines()
+        .map { line ->
+            line.trim()
+                .replace(Regex("^(?:[•*\\-–—]+\\s+|\\d+\\.\\s+)"), "")
+                .replace(Regex("^(?:summary\\s*:\\s*)+", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
         }
-        append("Article:\n")
-        append(truncatedBody)
-    }
+        .filter { it.isNotEmpty() }
+
+    return if (lines.isNotEmpty()) lines else listOf(normalized)
 }
 
-internal fun cleanSummaryOutput(raw: String): String {
-    return raw
-        .replace(Regex("\\s+"), " ")
-        .trim()
-        .replace(Regex("^(?:summary\\s*:\\s*)+", RegexOption.IGNORE_CASE), "")
-        .trim()
-}
-
-internal fun isTransientAiFailure(e: Exception): Boolean {
-    if (e is RequestTimeoutException || e is QuotaExceededException) {
-        return true
+internal fun formatGenAiErrorMessage(e: Throwable): String {
+    if (e is GenAiException) {
+        return when (e.errorCode) {
+            GenAiException.ErrorCode.BUSY ->
+                "On-device AI is busy right now. Please try again in a moment."
+            GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE ->
+                "Not enough storage space to download the on-device model."
+            GenAiException.ErrorCode.AICORE_INCOMPATIBLE ->
+                "Please update Android System Intelligence / AICore to use on-device summaries."
+            GenAiException.ErrorCode.REQUEST_TOO_LARGE ->
+                "This article is too long to summarize on device."
+            else -> e.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "Couldn't generate on-device summary."
+        }
     }
-    if (e is ServerException) {
-        return isTransientServerErrorMessage(e.message)
-    }
-    return false
-}
-
-internal fun isTransientServerErrorMessage(rawMessage: String?): Boolean {
-    val message = rawMessage.orEmpty().lowercase()
-    if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-        return false
-    }
-    return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-        TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+    return e.localizedMessage?.takeIf { it.isNotBlank() }
+        ?: "Couldn't generate on-device summary."
 }

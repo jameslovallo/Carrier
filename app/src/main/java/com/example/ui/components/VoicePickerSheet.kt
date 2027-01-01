@@ -18,10 +18,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,14 +47,15 @@ import com.example.ai.ReaderVoice
 import com.example.ai.ReaderVoices
 
 /**
- * Shared Material 3 modal bottom sheet for choosing and previewing the reader Listen voice
- * (Gemini cloud voices defaulting to Kore, plus on-device system TTS voices).
+ * Shared Material 3 modal bottom sheet for choosing and previewing installed on-device
+ * Android TextToSpeech voices.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoicePickerSheet(
     selectedVoiceId: String,
     systemVoices: List<ReaderVoice.SystemTts>,
+    voicesLoaded: Boolean,
     previewingVoiceId: String?,
     previewError: String?,
     onSelectVoice: (String) -> Unit,
@@ -116,34 +117,9 @@ fun VoicePickerSheet(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                item(key = "section_gemini") {
-                    VoiceSectionHeader(
-                        title = stringResource(R.string.reader_voice_section_gemini),
-                        isGemini = true,
-                    )
-                }
-
-                items(
-                    items = ReaderVoices.geminiVoices,
-                    key = { it.id },
-                ) { voice ->
-                    VoiceOptionRow(
-                        voiceId = voice.id,
-                        title = voice.displayName,
-                        subtitle = voice.subtitle,
-                        isSelected = normalizedSelected == voice.id,
-                        isDefault = voice.isDefault,
-                        isPreviewing = previewingVoiceId == voice.id,
-                        onSelect = { onSelectVoice(voice.id) },
-                        onPreview = { onPreviewVoice(voice.id) },
-                    )
-                }
-
                 item(key = "section_device") {
-                    Spacer(modifier = Modifier.height(12.dp))
                     VoiceSectionHeader(
                         title = stringResource(R.string.reader_voice_section_device),
-                        isGemini = false,
                     )
                 }
 
@@ -153,37 +129,63 @@ fun VoicePickerSheet(
                         title = ReaderVoice.SystemDefault.displayName,
                         subtitle = ReaderVoice.SystemDefault.subtitle,
                         isSelected = normalizedSelected == ReaderVoice.SystemDefault.id,
-                        isDefault = false,
+                        isDefault = true,
                         isPreviewing = previewingVoiceId == ReaderVoice.SystemDefault.id,
                         onSelect = { onSelectVoice(ReaderVoice.SystemDefault.id) },
                         onPreview = { onPreviewVoice(ReaderVoice.SystemDefault.id) },
                     )
                 }
 
-                if (systemVoices.isEmpty()) {
-                    item(key = "device_voices_hint") {
-                        Text(
-                            text = stringResource(R.string.reader_voice_loading_device),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                when {
+                    !voicesLoaded && systemVoices.isEmpty() -> {
+                        item(key = "device_voices_loading") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.reader_voice_loading_device),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
-                } else {
-                    items(
-                        items = systemVoices,
-                        key = { it.id },
-                    ) { voice ->
-                        VoiceOptionRow(
-                            voiceId = voice.id,
-                            title = voice.displayName,
-                            subtitle = voice.subtitle,
-                            isSelected = normalizedSelected == voice.id,
-                            isDefault = false,
-                            isPreviewing = previewingVoiceId == voice.id,
-                            onSelect = { onSelectVoice(voice.id) },
-                            onPreview = { onPreviewVoice(voice.id) },
-                        )
+
+                    systemVoices.isEmpty() -> {
+                        item(key = "device_voices_empty") {
+                            Text(
+                                text = stringResource(R.string.reader_voice_empty_device),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+
+                    else -> {
+                        items(
+                            items = systemVoices,
+                            key = { it.id },
+                        ) { voice ->
+                            VoiceOptionRow(
+                                voiceId = voice.id,
+                                title = voice.displayName,
+                                subtitle = voice.subtitle,
+                                isSelected = normalizedSelected == voice.id,
+                                isDefault = voice.isDefault,
+                                isPreviewing = previewingVoiceId == voice.id,
+                                onSelect = { onSelectVoice(voice.id) },
+                                onPreview = { onPreviewVoice(voice.id) },
+                            )
+                        }
                     }
                 }
             }
@@ -194,7 +196,6 @@ fun VoicePickerSheet(
 @Composable
 private fun VoiceSectionHeader(
     title: String,
-    isGemini: Boolean,
 ) {
     Row(
         modifier = Modifier
@@ -204,7 +205,7 @@ private fun VoiceSectionHeader(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
-            imageVector = if (isGemini) Icons.Rounded.AutoAwesome else Icons.Rounded.RecordVoiceOver,
+            imageVector = Icons.Rounded.RecordVoiceOver,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(16.dp),
@@ -273,6 +274,7 @@ private fun VoiceOptionRow(
                         color = contentColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (isDefault) {
                         Surface(

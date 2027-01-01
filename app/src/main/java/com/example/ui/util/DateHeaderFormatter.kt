@@ -77,17 +77,4 @@ object DateHeaderFormatter {
             }
         }
     }
-
-    /**
-     * Returns true when [timestampMillis] falls on a calendar day strictly before [today].
-     */
-    fun isOlderThanToday(
-        timestampMillis: Long,
-        zoneId: ZoneId = ZoneId.systemDefault(),
-        today: LocalDate = LocalDate.now(zoneId),
-    ): Boolean {
-        if (timestampMillis <= 0L) return false
-        val date = Instant.ofEpochMilli(timestampMillis).atZone(zoneId).toLocalDate()
-        return date.isBefore(today)
-    }
 }

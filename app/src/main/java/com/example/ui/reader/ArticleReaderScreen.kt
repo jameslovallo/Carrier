@@ -100,11 +100,11 @@ fun ArticleReaderScreen(
     viewModel: ArticleReaderViewModel,
     onBack: () -> Unit,
     onOpenNextArticle: (String) -> Unit = {},
-    onBeforePlayAudio: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val speechState by viewModel.speechState.collectAsStateWithLifecycle()
     val availableSystemVoices by viewModel.availableSystemVoices.collectAsStateWithLifecycle()
+    val voicesLoaded by viewModel.voicesLoaded.collectAsStateWithLifecycle()
     val previewingVoiceId by viewModel.previewingVoiceId.collectAsStateWithLifecycle()
     val previewError by viewModel.previewError.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -127,7 +127,6 @@ fun ArticleReaderScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { _ ->
         // Proceed regardless; MediaSession still works for Bluetooth/headset controls if denied.
-        onBeforePlayAudio()
         viewModel.toggleReadAloud()
     }
 
@@ -288,10 +287,7 @@ fun ArticleReaderScreen(
                             selectedVoiceName = selectedVoiceName,
                             statusBarTop = statusBarTop,
                             navBarBottom = navBarBottom,
-                            onSeekToOffset = { offset ->
-                                onBeforePlayAudio()
-                                viewModel.seekToSegment(offset)
-                            },
+                            onSeekToOffset = viewModel::seekToSegment,
                             onOpenVoicePicker = {
                                 viewModel.clearPreviewError()
                                 viewModel.loadSystemVoices()
@@ -416,7 +412,6 @@ fun ArticleReaderScreen(
                                     ) {
                                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                     } else {
-                                        onBeforePlayAudio()
                                         viewModel.toggleReadAloud()
                                     }
                                 },
@@ -461,6 +456,7 @@ fun ArticleReaderScreen(
         VoicePickerSheet(
             selectedVoiceId = uiState.selectedVoiceId,
             systemVoices = availableSystemVoices,
+            voicesLoaded = voicesLoaded,
             previewingVoiceId = previewingVoiceId,
             previewError = previewError,
             onSelectVoice = { voiceId ->

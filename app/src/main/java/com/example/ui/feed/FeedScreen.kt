@@ -1,12 +1,6 @@
 package com.example.ui.feed
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -14,8 +8,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -46,7 +38,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
@@ -55,9 +46,6 @@ import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -107,11 +95,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.ai.BriefingUiState
-import com.example.ai.SpeechState
 import com.example.data.local.ArticleEntity
 import com.example.data.remote.RemoteFeedSearchResult
 import kotlinx.coroutines.launch
@@ -133,10 +118,6 @@ fun FeedScreen(
     onOpenSearch: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onPreviewFeed: (RemoteFeedSearchResult) -> Unit = {},
-    briefingUiState: BriefingUiState = BriefingUiState(),
-    briefingSpeechState: SpeechState = SpeechState.Idle,
-    onOpenBriefing: (List<ArticleEntity>) -> Unit = {},
-    onConsumeBriefingScroll: (Long) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val savedArticles by viewModel.savedArticles.collectAsStateWithLifecycle()
@@ -222,42 +203,6 @@ fun FeedScreen(
         previousFirstArticleId = firstArticleId
     }
 
-    val hasOlderUnreadArticles = remember(uiState.articles) {
-        uiState.articles.any { !it.isRead && DateHeaderFormatter.isOlderThanToday(it.publishedAtMillis) }
-    }
-    val isBriefingRunning = briefingUiState.isActive && !briefingUiState.isCompleted
-    val showBriefingFab = uiState.hasLoadedInitialState &&
-        uiState.articles.isNotEmpty() &&
-        (hasOlderUnreadArticles || isBriefingRunning)
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { _ ->
-        // Proceed regardless; MediaSession still works for Bluetooth/headset controls if denied.
-        onOpenBriefing(currentArticles)
-    }
-
-    LaunchedEffect(briefingUiState.scrollRequest?.sequence) {
-        val request = briefingUiState.scrollRequest ?: return@LaunchedEffect
-        val list = currentArticles
-        if (list.isNotEmpty()) {
-            val nextIdx = request.nextArticleId?.let { id ->
-                list.indexOfFirst { it.id == id }.takeIf { it >= 0 }
-            }
-            val completedIdx = list.indexOfFirst { it.id == request.completedArticleId }
-            val targetIndex = when {
-                nextIdx != null -> nextIdx
-                completedIdx >= 0 -> (completedIdx + 1).coerceAtMost(list.size)
-                else -> null
-            }
-            if (targetIndex != null) {
-                userScrolledAwayFromTop = targetIndex > 0
-                listState.animateScrollToItem(index = targetIndex, scrollOffset = 0)
-            }
-        }
-        onConsumeBriefingScroll(request.sequence)
-    }
-
     LaunchedEffect(uiState.syncError) {
         val message = uiState.syncError ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(
@@ -275,9 +220,7 @@ fun FeedScreen(
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.padding(
-                    bottom = if (showBriefingFab) navBarBottom + 84.dp else navBarBottom + 12.dp,
-                ),
+                modifier = Modifier.padding(bottom = navBarBottom + 12.dp),
             )
         },
     ) { _ ->
@@ -365,7 +308,7 @@ fun FeedScreen(
                                     .testTag("article_list"),
                                 contentPadding = PaddingValues(
                                     top = (headerHeightDp - 16.dp).coerceAtLeast(0.dp),
-                                    bottom = if (showBriefingFab) navBarBottom + 96.dp else navBarBottom + 32.dp,
+                                    bottom = navBarBottom + 32.dp,
                                 ),
                                 verticalArrangement = Arrangement.Top,
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -507,100 +450,6 @@ fun FeedScreen(
                             contentDescription = stringResource(R.string.cd_account_settings),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-            }
-
-            AnimatedVisibility(
-                visible = showBriefingFab,
-                enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-                    slideInVertically(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        initialOffsetY = { it / 2 },
-                    ) + scaleIn(initialScale = 0.9f),
-                exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
-                    slideOutVertically(targetOffsetY = { it / 2 }) +
-                    scaleOut(targetScale = 0.9f),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = navBarBottom + 20.dp),
-            ) {
-                val isBriefingPlaying = isBriefingRunning && briefingSpeechState is SpeechState.Playing
-                val isBriefingPaused = isBriefingRunning && briefingUiState.isUserPaused
-                val fabLabel = stringResource(
-                    when {
-                        isBriefingPlaying -> R.string.briefing_fab_playing
-                        isBriefingPaused -> R.string.briefing_fab_paused
-                        else -> R.string.briefing_fab_label
-                    }
-                )
-                val fabIcon = when {
-                    isBriefingPlaying -> Icons.Rounded.GraphicEq
-                    isBriefingPaused -> Icons.Rounded.Pause
-                    else -> Icons.Rounded.Headphones
-                }
-                val fabContainerColor by animateColorAsState(
-                    targetValue = if (isBriefingPlaying) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer
-                    },
-                    label = "briefing_fab_container",
-                )
-                val fabContentColor by animateColorAsState(
-                    targetValue = if (isBriefingPlaying) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    },
-                    label = "briefing_fab_content",
-                )
-                val fabCd = stringResource(R.string.cd_briefing_fab)
-
-                Surface(
-                    onClick = {
-                        if (!isBriefingRunning &&
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.POST_NOTIFICATIONS,
-                            ) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            onOpenBriefing(uiState.articles)
-                        }
-                    },
-                    shape = CircleShape,
-                    color = fabContainerColor,
-                    contentColor = fabContentColor,
-                    tonalElevation = 4.dp,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .height(52.dp)
-                        .semantics { contentDescription = fabCd }
-                        .testTag("feed_briefing_fab"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 22.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = fabIcon,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = fabLabel,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            maxLines = 1,
                         )
                     }
                 }

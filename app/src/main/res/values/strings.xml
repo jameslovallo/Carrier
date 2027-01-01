@@ -23,7 +23,7 @@
     <string name="cd_pause_reading">Pause reading</string>
     <string name="cd_resume_reading">Resume reading</string>
     <string name="cd_stop_reading">Stop reading</string>
-    <string name="cd_summarize">Summarize with Gemini</string>
+    <string name="cd_summarize">Summarize on device</string>
     <string name="cd_share_article">Share article</string>
     <string name="cd_toggle_password">Toggle password visibility</string>
     <string name="cd_open_in_browser">Open in browser</string>
@@ -112,7 +112,7 @@
     <string name="cd_reader_mode_play">Listen mode, play article</string>
     <string name="cd_reader_mode_pause">Listen mode, pause article</string>
     <string name="reader_summary_title">Summary</string>
-    <string name="reader_summary_loading">Summarizing with Gemini…</string>
+    <string name="reader_summary_loading">Summarizing on device…</string>
     <string name="reader_summary_error">Couldn\'t generate summary: %1$s</string>
     <string name="reader_summary_retry">Try again</string>
     <string name="reader_summary_empty_content">Not enough article text to summarize.</string>
@@ -122,45 +122,20 @@
     <string name="reader_no_content">Full text couldn\'t be extracted from this article.</string>
     <string name="reader_pull_next_keep">Pull up for next</string>
     <string name="reader_pull_next_release">Release for next</string>
-    <string name="reader_summary_badge">Gemini</string>
+    <string name="reader_summary_badge">Gemini Nano (on-device)</string>
     <string name="reader_summary_footer_by">Summarized by %1$s</string>
 
     <!-- Reader Voice Picker -->
     <string name="reader_voice_sheet_title">Reader voice</string>
-    <string name="reader_voice_sheet_subtitle">Gemini voices use cloud audio and default to Kore. Device voices work offline.</string>
-    <string name="reader_voice_section_gemini">Gemini voices</string>
-    <string name="reader_voice_section_device">Device voices</string>
+    <string name="reader_voice_sheet_subtitle">Choose from the speech voices installed on your device.</string>
+    <string name="reader_voice_section_device">System voices</string>
     <string name="reader_voice_default_badge">Default</string>
     <string name="reader_voice_loading_device">Finding device voices…</string>
+    <string name="reader_voice_empty_device">No additional voices installed on this device.</string>
     <string name="reader_voice_sample_text">Hi, this is how your articles will sound when read aloud.</string>
     <string name="cd_reader_voice_selector">Reader voice: %1$s. Tap to change.</string>
     <string name="cd_preview_voice">Preview %1$s voice</string>
     <string name="cd_stop_voice_preview">Stop %1$s preview</string>
     <string name="settings_reader_voice_card_title">Listen mode</string>
     <string name="settings_reader_voice_title">Reader voice</string>
-
-    <!-- Catch-up Briefing Now Playing -->
-    <string name="briefing_fab_label">Catch up</string>
-    <string name="briefing_fab_playing">Now playing</string>
-    <string name="briefing_fab_paused">Paused</string>
-    <string name="cd_briefing_fab">Start audio briefing of older articles</string>
-    <string name="cd_briefing_collapse">Minimize now playing</string>
-    <string name="briefing_eyebrow">Daily briefing</string>
-    <string name="briefing_position">%1$d of %2$d</string>
-    <string name="briefing_preparing_summary">Preparing summary…</string>
-    <string name="briefing_no_summary">Reading headline — full text wasn\'t available to summarize.</string>
-    <string name="briefing_error_prefix">Couldn\'t summarize: %1$s</string>
-    <string name="briefing_retry">Retry</string>
-    <string name="briefing_skip">Skip</string>
-    <string name="briefing_next">Next</string>
-    <string name="briefing_previous">Previous</string>
-    <string name="briefing_completed_title">All caught up</string>
-    <string name="briefing_completed_subtitle">You\'ve listened through your articles.</string>
-    <string name="briefing_done">Done</string>
-    <string name="briefing_open_article">Open article</string>
-    <string name="cd_briefing_previous">Previous article</string>
-    <string name="cd_briefing_next">Next article</string>
-    <string name="cd_briefing_play">Play briefing</string>
-    <string name="cd_briefing_pause">Pause briefing</string>
-    <string name="cd_briefing_close">Close now playing</string>
 </resources>

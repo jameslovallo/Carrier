@@ -1,176 +1,130 @@
 package com.example
 
+import android.speech.tts.Voice
+import com.example.ai.AndroidVoiceDescriptor
 import com.example.ai.ParsedVoiceSelection
 import com.example.ai.ReaderVoice
 import com.example.ai.ReaderVoices
-import com.example.ai.SpeechChunkPlanner
-import com.example.ai.buildTtsTranscriptPrompt
-import com.example.ai.buildWordFrameThresholds
-import com.example.ai.ensurePcmPayload
-import com.example.ai.parsePcmChannels
-import com.example.ai.parsePcmSampleRate
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.util.Locale
 
 class ReaderVoiceTest {
 
     @Test
-    fun defaultVoice_isGeminiKore() {
-        assertEquals("gemini:Kore", ReaderVoices.DEFAULT_VOICE_ID)
-        assertTrue(ReaderVoices.geminiVoices.first().isDefault)
-        assertEquals("Kore", ReaderVoices.geminiVoices.first().voiceName)
+    fun defaultVoice_isSystemDefault() {
+        assertEquals(ReaderVoice.SYSTEM_DEFAULT_ID, ReaderVoices.DEFAULT_VOICE_ID)
+        assertEquals("tts:default", ReaderVoices.DEFAULT_VOICE_ID)
     }
 
     @Test
-    fun parseVoiceId_handlesGeminiSystemAndInvalidInputs() {
-        assertEquals(
-            ParsedVoiceSelection.Gemini("Kore"),
-            ReaderVoices.parseVoiceId(null),
-        )
-        assertEquals(
-            ParsedVoiceSelection.Gemini("Kore"),
-            ReaderVoices.parseVoiceId(""),
-        )
-        assertEquals(
-            ParsedVoiceSelection.Gemini("Charon"),
-            ReaderVoices.parseVoiceId("gemini:charon"),
-        )
-        assertEquals(
-            ParsedVoiceSelection.Gemini("Kore"),
-            ReaderVoices.parseVoiceId("gemini:NonExistentVoice"),
-        )
-        assertEquals(
-            ParsedVoiceSelection.SystemDefault,
-            ReaderVoices.parseVoiceId(ReaderVoice.SYSTEM_DEFAULT_ID),
-        )
+    fun parseVoiceId_migratesLegacyGeminiAndInvalidIdsToSystemDefault() {
+        assertEquals(ParsedVoiceSelection.SystemDefault, ReaderVoices.parseVoiceId(null))
+        assertEquals(ParsedVoiceSelection.SystemDefault, ReaderVoices.parseVoiceId(""))
+        assertEquals(ParsedVoiceSelection.SystemDefault, ReaderVoices.parseVoiceId("gemini:Kore"))
+        assertEquals(ParsedVoiceSelection.SystemDefault, ReaderVoices.parseVoiceId("gemini:Charon"))
+        assertEquals(ParsedVoiceSelection.SystemDefault, ReaderVoices.parseVoiceId("unknown-garbage"))
+        assertEquals(ParsedVoiceSelection.SystemDefault, ReaderVoices.parseVoiceId("tts:default"))
+        assertEquals(ParsedVoiceSelection.SystemDefault, ReaderVoices.parseVoiceId("tts:   "))
         assertEquals(
             ParsedVoiceSelection.SystemTts("en-us-x-sfg-local"),
             ReaderVoices.parseVoiceId("tts:en-us-x-sfg-local"),
         )
-        assertEquals(
-            ParsedVoiceSelection.SystemDefault,
-            ReaderVoices.parseVoiceId("tts:   "),
-        )
-        assertEquals(
-            ParsedVoiceSelection.Gemini("Zephyr"),
-            ReaderVoices.parseVoiceId("Zephyr"),
-        )
-        assertEquals(
-            ParsedVoiceSelection.Gemini("Kore"),
-            ReaderVoices.parseVoiceId("unknown-garbage"),
-        )
     }
 
     @Test
-    fun normalizeAndDisplayName_workForAllVoiceTypes() {
-        assertEquals("gemini:Aoede", ReaderVoices.normalizeVoiceId("gemini:aoede"))
-        assertEquals("Aoede", ReaderVoices.displayNameFor("gemini:Aoede"))
-        assertTrue(ReaderVoices.isGeminiVoice("gemini:Puck"))
-        assertFalse(ReaderVoices.isGeminiVoice("tts:default"))
+    fun normalizeAndDisplayName_workForSystemVoices() {
+        assertEquals("tts:default", ReaderVoices.normalizeVoiceId("gemini:Aoede"))
         assertEquals("System default", ReaderVoices.displayNameFor("tts:default"))
+        assertEquals("System default", ReaderVoices.displayNameFor("gemini:Puck"))
 
         val fakeSystemVoice = ReaderVoice.SystemTts(
             voiceName = "en-us-x-sfg-local",
-            displayName = "English (United States) 1",
+            displayName = "English (United States) · SFG",
             localeTag = "en-US",
             isNetworkRequired = false,
             subtitle = "Offline · High quality",
         )
         assertEquals(
-            "English (United States) 1",
+            "English (United States) · SFG",
             ReaderVoices.displayNameFor("tts:en-us-x-sfg-local", listOf(fakeSystemVoice)),
         )
     }
 
     @Test
-    fun parsePcmMimeMetadata_extractsRateAndChannels() {
-        assertEquals(24_000, parsePcmSampleRate("audio/l16; rate=24000; channels=1"))
-        assertEquals(16_000, parsePcmSampleRate("audio/pcm;rate=16000"))
-        assertEquals(24_000, parsePcmSampleRate("audio/wav"))
-        assertEquals(24_000, parsePcmSampleRate(null))
-
-        assertEquals(1, parsePcmChannels("audio/l16; rate=24000; channels=1"))
-        assertEquals(2, parsePcmChannels("audio/l16; rate=24000; channels=2"))
-        assertEquals(1, parsePcmChannels("audio/wav"))
-    }
-
-    @Test
-    fun ensurePcmPayload_stripsRiffWaveHeaderAndReadsFormat() {
-        val pcmSamples = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
-        val wav = buildTestWav(
-            pcm = pcmSamples,
-            sampleRate = 24_000,
-            channels = 1,
-            bitsPerSample = 16,
+    fun fromVoiceDescriptors_filtersNotInstalledAndKeepsOtherLanguages() {
+        val descriptors = listOf(
+            AndroidVoiceDescriptor(
+                name = "en-us-x-missing-local",
+                locale = Locale.US,
+                quality = Voice.QUALITY_HIGH,
+                isNetworkRequired = false,
+                isNotInstalled = true,
+            ),
+            AndroidVoiceDescriptor(
+                name = "en-us-x-sfg-local",
+                locale = Locale.US,
+                quality = Voice.QUALITY_HIGH,
+                isNetworkRequired = false,
+                isNotInstalled = false,
+                isSystemDefault = true,
+            ),
+            AndroidVoiceDescriptor(
+                name = "en-us-x-tpd-network",
+                locale = Locale.US,
+                quality = Voice.QUALITY_VERY_HIGH,
+                isNetworkRequired = true,
+                isNotInstalled = false,
+            ),
+            AndroidVoiceDescriptor(
+                name = "en-gb-x-rjs-local",
+                locale = Locale.UK,
+                quality = Voice.QUALITY_HIGH,
+                isNetworkRequired = false,
+                isNotInstalled = false,
+            ),
+            AndroidVoiceDescriptor(
+                name = "fr-fr-x-vlf-local",
+                locale = Locale.FRANCE,
+                quality = Voice.QUALITY_NORMAL,
+                isNetworkRequired = false,
+                isNotInstalled = false,
+            ),
         )
 
-        val decoded = ensurePcmPayload(wav, "audio/wav")
-        assertEquals(24_000, decoded.sampleRateHz)
-        assertEquals(1, decoded.channelCount)
-        assertEquals(16, decoded.bitsPerSample)
-        assertArrayEquals(pcmSamples, decoded.pcmBytes)
-        assertEquals(4, decoded.frameCount)
+        val mapped = ReaderVoices.fromVoiceDescriptors(descriptors, defaultLocale = Locale.US)
+
+        // Uninstalled voice excluded; French voice NOT dropped despite matching English voices.
+        assertEquals(4, mapped.size)
+        assertFalse(mapped.any { it.voiceName == "en-us-x-missing-local" })
+        assertTrue(mapped.any { it.voiceName == "fr-fr-x-vlf-local" })
+
+        // Default voice comes first, then other offline US/UK voices, and non-local languages last.
+        assertEquals("en-us-x-sfg-local", mapped[0].voiceName)
+        assertTrue(mapped[0].isDefault)
+        assertEquals("en-us-x-tpd-network", mapped[1].voiceName)
+        assertEquals("en-gb-x-rjs-local", mapped[2].voiceName)
+        assertEquals("fr-fr-x-vlf-local", mapped[3].voiceName)
+
+        // All labels are distinguishable.
+        assertEquals(mapped.size, mapped.map { it.displayName }.distinct().size)
     }
 
     @Test
-    fun ensurePcmPayload_handlesRawPcmBytesDirectly() {
-        val raw = byteArrayOf(10, 20, 30, 40)
-        val decoded = ensurePcmPayload(raw, "audio/l16; rate=16000; channels=1")
-        assertEquals(16_000, decoded.sampleRateHz)
-        assertEquals(1, decoded.channelCount)
-        assertArrayEquals(raw, decoded.pcmBytes)
-    }
-
-    @Test
-    fun buildTtsTranscriptPrompt_includesDelimiterAndVerbatimText() {
-        val prompt = buildTtsTranscriptPrompt("  Hello world.  ")
-        assertTrue(prompt.contains("#### TRANSCRIPT"))
-        assertTrue(prompt.endsWith("Hello world."))
-    }
-
-    @Test
-    fun buildWordFrameThresholds_areMonotonicAndWithinBounds() {
-        val text = "Hello, this is a simple test."
-        val words = SpeechChunkPlanner.wordRanges(text, baseOffset = 10)
-        val thresholds = buildWordFrameThresholds(text, words, totalFrames = 24_000)
-
-        assertEquals(words.size, thresholds.size)
-        assertEquals(0, thresholds.first())
-        for (i in 1 until thresholds.size) {
-            assertTrue(thresholds[i] >= thresholds[i - 1])
-            assertTrue(thresholds[i] <= 24_000)
-        }
-    }
-
-    private fun buildTestWav(
-        pcm: ByteArray,
-        sampleRate: Int,
-        channels: Int,
-        bitsPerSample: Int,
-    ): ByteArray {
-        val byteRate = sampleRate * channels * (bitsPerSample / 8)
-        val blockAlign = (channels * (bitsPerSample / 8)).toShort()
-        val totalSize = 44 + pcm.size
-        val buffer = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN)
-        buffer.put("RIFF".toByteArray(Charsets.US_ASCII))
-        buffer.putInt(totalSize - 8)
-        buffer.put("WAVE".toByteArray(Charsets.US_ASCII))
-        buffer.put("fmt ".toByteArray(Charsets.US_ASCII))
-        buffer.putInt(16)
-        buffer.putShort(1) // PCM
-        buffer.putShort(channels.toShort())
-        buffer.putInt(sampleRate)
-        buffer.putInt(byteRate)
-        buffer.putShort(blockAlign)
-        buffer.putShort(bitsPerSample.toShort())
-        buffer.put("data".toByteArray(Charsets.US_ASCII))
-        buffer.putInt(pcm.size)
-        buffer.put(pcm)
-        return buffer.array()
+    fun fromVoiceDescriptors_fallsBackToAllWhenNoneMarkedInstalled() {
+        val descriptors = listOf(
+            AndroidVoiceDescriptor(
+                name = "en-us-x-sfg-local",
+                locale = Locale.US,
+                quality = Voice.QUALITY_HIGH,
+                isNetworkRequired = false,
+                isNotInstalled = true,
+            ),
+        )
+        val mapped = ReaderVoices.fromVoiceDescriptors(descriptors, defaultLocale = Locale.US)
+        assertEquals(1, mapped.size)
+        assertEquals("en-us-x-sfg-local", mapped.first().voiceName)
     }
 }

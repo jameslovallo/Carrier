@@ -64,6 +64,7 @@ class SettingsViewModel(
 
     val availableSystemVoices: StateFlow<List<ReaderVoice.SystemTts>>? =
         speechController?.availableSystemVoices
+    val voicesLoaded: StateFlow<Boolean>? = speechController?.voicesLoaded
     val previewingVoiceId: StateFlow<String?>? = speechController?.previewingVoiceId
     val previewError: StateFlow<String?>? = speechController?.previewError
 

@@ -105,6 +105,7 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val systemVoices = viewModel.availableSystemVoices?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val voicesLoaded = viewModel.voicesLoaded?.collectAsStateWithLifecycle()?.value ?: false
     val previewingVoiceId = viewModel.previewingVoiceId?.collectAsStateWithLifecycle()?.value
     val previewError = viewModel.previewError?.collectAsStateWithLifecycle()?.value
     val focusManager = LocalFocusManager.current
@@ -330,6 +331,7 @@ fun SettingsScreen(
         VoicePickerSheet(
             selectedVoiceId = uiState.selectedVoiceId,
             systemVoices = systemVoices,
+            voicesLoaded = voicesLoaded,
             previewingVoiceId = previewingVoiceId,
             previewError = previewError,
             onSelectVoice = viewModel::selectVoice,

@@ -395,8 +395,10 @@ internal fun SummaryPageContent(
                         summaryState is SummaryState.Summarizing -> {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Spacer(modifier = Modifier.height(14.dp))
+                        val statusText = (summaryState as? SummaryState.Summarizing)?.statusMessage
+                            ?: stringResource(R.string.reader_summary_loading)
                         Text(
-                            text = stringResource(R.string.reader_summary_loading),
+                            text = statusText,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

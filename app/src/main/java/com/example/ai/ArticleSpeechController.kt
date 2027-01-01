@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
 
 sealed interface SpeechState {
     data object Idle : SpeechState
@@ -145,7 +146,6 @@ internal object SpeechChunkPlanner {
         val length = cleaned.length
 
         while (cursor < length) {
-            // Skip leading whitespace while preserving true character offset.
             while (cursor < length && cleaned[cursor].isWhitespace()) cursor++
             if (cursor >= length) break
 
@@ -251,23 +251,22 @@ internal object SpeechChunkPlanner {
 
 /**
  * Reads article text aloud using Android's system TextToSpeech with resilient cross-OEM engine
- * discovery, language/voice fallbacks, MediaSession + audio focus management, and smooth
- * word-level highlighting (falling back to estimated timing if an OEM engine omits onRangeStart).
+ * discovery, accurate installed system voice enumeration, MediaSession + audio focus management,
+ * and smooth word-level highlighting (falling back to estimated timing if an OEM engine omits
+ * onRangeStart).
  */
 class ArticleSpeechController(
-    private val context: Context,
-    private val geminiSynthesizer: GeminiTtsSynthesizer = GeminiTtsSynthesizer(context.applicationContext),
+    context: Context,
     initialVoiceId: String = ReaderVoices.DEFAULT_VOICE_ID,
 ) {
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val voiceQueryExecutor = Executors.newSingleThreadExecutor()
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-    private val geminiPlayer = GeminiAudioPlayer(geminiSynthesizer)
     private var selectedVoiceId: String = ReaderVoices.normalizeVoiceId(initialVoiceId)
-    private var activePlaybackUsesGemini: Boolean = false
     private var isPreviewActive: Boolean = false
     private var pendingPreviewVoiceId: String? = null
     private var pendingPreviewText: String? = null
@@ -280,6 +279,7 @@ class ArticleSpeechController(
     private var isReleased = false
     private var pendingStart = false
     private var hasRetriedSpeakFailure = false
+    private var hasRetriedVoiceQuery = false
 
     private var currentTitle: String = ""
     private var currentPublisher: String = ""
@@ -312,21 +312,28 @@ class ArticleSpeechController(
     private val _availableSystemVoices = MutableStateFlow<List<ReaderVoice.SystemTts>>(emptyList())
     val availableSystemVoices: StateFlow<List<ReaderVoice.SystemTts>> = _availableSystemVoices.asStateFlow()
 
+    private val _voicesLoaded = MutableStateFlow(false)
+    val voicesLoaded: StateFlow<Boolean> = _voicesLoaded.asStateFlow()
+
     private val _previewingVoiceId = MutableStateFlow<String?>(null)
     val previewingVoiceId: StateFlow<String?> = _previewingVoiceId.asStateFlow()
 
     private val _previewError = MutableStateFlow<String?>(null)
     val previewError: StateFlow<String?> = _previewError.asStateFlow()
 
-    var onNaturalCompletion: (() -> Unit)? = null
-    var onSkipNext: (() -> Unit)? = null
-    var onSkipPrevious: (() -> Unit)? = null
-    var onMediaStopRequested: (() -> Unit)? = null
-    var keepSessionAliveOnNaturalCompletion: Boolean = false
-
     private val initTimeoutRunnable = Runnable {
-        if (!isReleased && !isInitialized && pendingStart) {
-            tryNextEngineOrFail()
+        if (!isReleased && !isInitialized) {
+            if (pendingStart || pendingPreviewText != null) {
+                tryNextEngineOrFail()
+            } else {
+                _voicesLoaded.value = true
+            }
+        }
+    }
+
+    private val retryVoiceQueryRunnable = Runnable {
+        if (!isReleased && isInitialized && tts != null) {
+            refreshAvailableSystemVoices(allowRetry = false)
         }
     }
 
@@ -373,12 +380,7 @@ class ArticleSpeechController(
                         togglePlayPause(currentDocument, currentPublisher)
                     }
                 }
-                ACTION_NEXT -> onSkipNext?.invoke()
-                ACTION_PREVIOUS -> onSkipPrevious?.invoke()
-                ACTION_STOP -> {
-                    onMediaStopRequested?.invoke()
-                    stopAndReset()
-                }
+                ACTION_STOP -> stopAndReset()
                 AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
                     if (_state.value is SpeechState.Playing) {
                         pause()
@@ -406,8 +408,11 @@ class ArticleSpeechController(
         mainHandler.post {
             if (isReleased) return@post
             if (isInitialized && tts != null) {
-                refreshAvailableSystemVoices()
+                hasRetriedVoiceQuery = false
+                refreshAvailableSystemVoices(allowRetry = true)
             } else if (tts == null) {
+                _voicesLoaded.value = false
+                hasRetriedVoiceQuery = false
                 initTts(resetCandidates = candidateEngines.isEmpty())
             }
         }
@@ -420,20 +425,19 @@ class ArticleSpeechController(
             selectedVoiceId = normalized
             _previewError.value = null
 
-            if (tts != null && isInitialized && !ReaderVoices.isGeminiVoice(normalized)) {
-                applySelectedVoiceToTts(tts)
+            if (tts != null && isInitialized) {
+                applyVoiceIdToTts(tts!!, normalized)
             }
 
             val current = _state.value
             if (!isPreviewActive && (current is SpeechState.Playing || current is SpeechState.Initializing) && fullText.isNotEmpty()) {
                 val restartOffset = currentCharOffset
-                geminiPlayer.stop()
                 stopFallbackTimer()
                 sessionId = ""
                 activeUtteranceId = ""
                 runCatching { tts?.stop() }
                 currentCharOffset = restartOffset
-                startWithSelectedVoice()
+                startSystemPlayback()
             }
         }
     }
@@ -454,41 +458,12 @@ class ArticleSpeechController(
             _previewingVoiceId.value = normalized
             requestAudioFocus()
 
-            when (val parsed = ReaderVoices.parseVoiceId(normalized)) {
-                is ParsedVoiceSelection.Gemini -> {
-                    activePlaybackUsesGemini = true
-                    geminiPlayer.startChunks(
-                        voiceName = parsed.voiceName,
-                        chunks = listOf(0 to cleanSample),
-                        listener = object : GeminiAudioPlayer.Listener {
-                            override fun onPlaybackStarted(firstWord: SpeechWordRange?) = Unit
-                            override fun onWordChanged(word: SpeechWordRange) = Unit
-                            override fun onCompleted() {
-                                if (_previewingVoiceId.value == normalized) {
-                                    stopPreviewInternal()
-                                }
-                            }
-                            override fun onError(message: String) {
-                                if (_previewingVoiceId.value == normalized) {
-                                    _previewError.value = message
-                                    stopPreviewInternal()
-                                }
-                            }
-                        },
-                    )
-                }
-
-                ParsedVoiceSelection.SystemDefault,
-                is ParsedVoiceSelection.SystemTts -> {
-                    activePlaybackUsesGemini = false
-                    pendingPreviewVoiceId = normalized
-                    pendingPreviewText = cleanSample
-                    if (isInitialized && tts != null) {
-                        speakPendingPreview()
-                    } else {
-                        initTts(resetCandidates = candidateEngines.isEmpty())
-                    }
-                }
+            pendingPreviewVoiceId = normalized
+            pendingPreviewText = cleanSample
+            if (isInitialized && tts != null) {
+                speakPendingPreview()
+            } else {
+                initTts(resetCandidates = candidateEngines.isEmpty())
             }
         }
     }
@@ -509,7 +484,6 @@ class ArticleSpeechController(
         pendingPreviewVoiceId = null
         pendingPreviewText = null
         _previewingVoiceId.value = null
-        geminiPlayer.stop()
         runCatching { tts?.stop() }
         abandonAudioFocus()
     }
@@ -560,14 +534,13 @@ class ArticleSpeechController(
 
     /**
      * Skips playback and word highlighting directly to the given character offset (e.g. when the
-     * user taps a paragraph in the Play view), starting playback immediately if idle or paused.
+     * user taps a paragraph in the Listen view), starting playback immediately if idle or paused.
      */
     fun seekToOffset(document: SpeechDocument, charOffset: Int, publisher: String = "") {
         if (document.isEmpty) return
         mainHandler.post {
             stopPreviewInternal()
             stopFallbackTimer()
-            geminiPlayer.stop()
             val needsNewDocument = fullText != document.fullText || chunks.isEmpty()
             if (needsNewDocument) {
                 currentDocument = document
@@ -584,7 +557,6 @@ class ArticleSpeechController(
             currentHighlightStart = firstWord?.start ?: -1
             currentHighlightEnd = firstWord?.end ?: -1
 
-            // Invalidate any previous utterance callbacks before starting the new jump.
             sessionId = ""
             activeUtteranceId = ""
             runCatching { tts?.stop() }
@@ -592,7 +564,7 @@ class ArticleSpeechController(
             ensureMediaSession()
             updateMediaMetadata()
 
-            startWithSelectedVoice(resetCandidates = needsNewDocument || candidateEngines.isEmpty())
+            startSystemPlayback(resetCandidates = needsNewDocument || candidateEngines.isEmpty())
         }
     }
 
@@ -601,13 +573,9 @@ class ArticleSpeechController(
             stopFallbackTimer()
             if (_state.value is SpeechState.Playing) {
                 val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
-                if (activePlaybackUsesGemini) {
-                    geminiPlayer.pause()
-                } else {
-                    sessionId = ""
-                    activeUtteranceId = ""
-                    runCatching { tts?.stop() }
-                }
+                sessionId = ""
+                activeUtteranceId = ""
+                runCatching { tts?.stop() }
                 abandonAudioFocus()
                 _state.value = SpeechState.Paused(
                     progress = progress,
@@ -619,9 +587,6 @@ class ArticleSpeechController(
             } else if (_state.value is SpeechState.Initializing) {
                 pendingStart = false
                 mainHandler.removeCallbacks(initTimeoutRunnable)
-                if (activePlaybackUsesGemini) {
-                    geminiPlayer.stop()
-                }
                 val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
                 _state.value = if (currentCharOffset > 0) {
                     SpeechState.Paused(
@@ -645,26 +610,7 @@ class ArticleSpeechController(
                 currentHighlightStart = -1
                 currentHighlightEnd = -1
             }
-            if (activePlaybackUsesGemini && ReaderVoices.isGeminiVoice(selectedVoiceId)) {
-                if (geminiPlayer.resume()) {
-                    val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
-                    requestAudioFocus()
-                    ensureMediaSession()
-                    updateMediaMetadata()
-                    _state.value = SpeechState.Playing(
-                        progress = progress,
-                        highlightStart = currentHighlightStart,
-                        highlightEnd = currentHighlightEnd,
-                        isFallbackTiming = true,
-                    )
-                    updateMediaSessionState(PlaybackState.STATE_PLAYING, progress)
-                    updateNotification(isPlaying = true)
-                } else {
-                    startWithSelectedVoice(resetCandidates = false)
-                }
-            } else {
-                startWithSelectedVoice(resetCandidates = false)
-            }
+            startSystemPlayback(resetCandidates = false)
         }
     }
 
@@ -692,7 +638,6 @@ class ArticleSpeechController(
         currentHighlightStart = -1
         currentHighlightEnd = -1
         stopFallbackTimer()
-        geminiPlayer.stop()
         mainHandler.removeCallbacks(initTimeoutRunnable)
         runCatching { tts?.stop() }
         abandonAudioFocus()
@@ -708,8 +653,8 @@ class ArticleSpeechController(
         isReleased = true
         mainHandler.removeCallbacksAndMessages(null)
         stopAndResetInternal()
-        geminiPlayer.release()
         shutdownTts()
+        voiceQueryExecutor.shutdownNow()
     }
 
     private fun startNew(document: SpeechDocument, publisher: String) {
@@ -727,117 +672,18 @@ class ArticleSpeechController(
         ensureMediaSession()
         updateMediaMetadata()
 
-        startWithSelectedVoice(resetCandidates = true)
+        startSystemPlayback(resetCandidates = true)
     }
 
-    private fun startWithSelectedVoice(resetCandidates: Boolean = false) {
-        when (val parsed = ReaderVoices.parseVoiceId(selectedVoiceId)) {
-            is ParsedVoiceSelection.Gemini -> {
-                activePlaybackUsesGemini = true
-                beginGeminiPlayback(parsed.voiceName)
-            }
-            ParsedVoiceSelection.SystemDefault,
-            is ParsedVoiceSelection.SystemTts -> {
-                activePlaybackUsesGemini = false
-                if (isInitialized && tts != null) {
-                    applySelectedVoiceToTts(tts)
-                    beginSpeakingFromCurrentOffset()
-                } else {
-                    pendingStart = true
-                    _state.value = SpeechState.Initializing
-                    initTts(resetCandidates = resetCandidates || candidateEngines.isEmpty())
-                }
-            }
+    private fun startSystemPlayback(resetCandidates: Boolean = false) {
+        if (isInitialized && tts != null) {
+            applyVoiceIdToTts(tts!!, selectedVoiceId)
+            beginSpeakingFromCurrentOffset()
+        } else {
+            pendingStart = true
+            _state.value = SpeechState.Initializing
+            initTts(resetCandidates = resetCandidates || candidateEngines.isEmpty())
         }
-    }
-
-    private fun beginGeminiPlayback(voiceName: String) {
-        val geminiChunks = buildGeminiChunks(fullText, currentCharOffset)
-        if (geminiChunks.isEmpty()) {
-            stopAndResetInternal()
-            return
-        }
-
-        requestAudioFocus()
-        ensureMediaSession()
-        updateMediaMetadata()
-        _state.value = SpeechState.Initializing
-        updateMediaSessionState(
-            PlaybackState.STATE_BUFFERING,
-            SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length),
-        )
-
-        geminiPlayer.startChunks(
-            voiceName = voiceName,
-            chunks = geminiChunks,
-            listener = object : GeminiAudioPlayer.Listener {
-                override fun onPlaybackStarted(firstWord: SpeechWordRange?) {
-                    if (isReleased || !activePlaybackUsesGemini) return
-                    if (firstWord != null) {
-                        currentCharOffset = maxOf(currentCharOffset, firstWord.start)
-                        currentHighlightStart = firstWord.start
-                        currentHighlightEnd = firstWord.end
-                    }
-                    val progress = SpeechChunkPlanner.progressForOffset(currentCharOffset, fullText.length)
-                    _state.value = SpeechState.Playing(
-                        progress = progress,
-                        highlightStart = currentHighlightStart,
-                        highlightEnd = currentHighlightEnd,
-                        isFallbackTiming = true,
-                    )
-                    updateMediaSessionState(PlaybackState.STATE_PLAYING, progress)
-                    updateNotification(isPlaying = true)
-                }
-
-                override fun onWordChanged(word: SpeechWordRange) {
-                    if (isReleased || !activePlaybackUsesGemini || _state.value !is SpeechState.Playing) return
-                    currentCharOffset = maxOf(currentCharOffset, word.start)
-                    currentHighlightStart = word.start
-                    currentHighlightEnd = word.end
-                    val progress = SpeechChunkPlanner.progressForOffset(word.start, fullText.length)
-                    _state.value = SpeechState.Playing(
-                        progress = progress,
-                        highlightStart = word.start,
-                        highlightEnd = word.end,
-                        isFallbackTiming = true,
-                    )
-                    updateMediaSessionState(PlaybackState.STATE_PLAYING, progress)
-                }
-
-                override fun onCompleted() {
-                    if (isReleased || !activePlaybackUsesGemini) return
-                    handleNaturalCompletion()
-                }
-
-                override fun onError(message: String) {
-                    if (isReleased || !activePlaybackUsesGemini) return
-                    abandonAudioFocus()
-                    cancelNotification()
-                    unregisterActionReceiver()
-                    releaseMediaSession()
-                    _state.value = SpeechState.Error(message = message)
-                }
-            },
-        )
-    }
-
-    private fun buildGeminiChunks(text: String, startOffset: Int): List<Pair<Int, String>> {
-        val safeStart = startOffset.coerceIn(0, text.length)
-        if (safeStart >= text.length) return emptyList()
-        val tail = text.substring(safeStart)
-        val firstPass = SpeechChunkPlanner.split(tail, maxChunkLength = GEMINI_FIRST_CHUNK_CHARS)
-        val firstChunk = firstPass.firstOrNull() ?: return emptyList()
-        val result = mutableListOf<Pair<Int, String>>()
-        result += (safeStart + firstChunk.startOffset) to firstChunk.text
-
-        val afterFirst = (safeStart + firstChunk.startOffset + firstChunk.text.length).coerceAtMost(text.length)
-        if (afterFirst < text.length) {
-            val remaining = SpeechChunkPlanner.split(text.substring(afterFirst), maxChunkLength = GEMINI_CHUNK_CHARS)
-            remaining.forEach { chunk ->
-                result += (afterFirst + chunk.startOffset) to chunk.text
-            }
-        }
-        return result
     }
 
     private fun maxChunkLen(): Int {
@@ -883,14 +729,20 @@ class ArticleSpeechController(
 
     private fun tryNextEngineOrFail() {
         mainHandler.removeCallbacks(initTimeoutRunnable)
+        mainHandler.removeCallbacks(retryVoiceQueryRunnable)
         shutdownTts()
 
         if (isReleased) return
         if (nextEngineIndex >= candidateEngines.size) {
             isInitialized = false
             pendingStart = false
+            _voicesLoaded.value = true
             releaseMediaSession()
             unregisterActionReceiver()
+            if (pendingPreviewText != null) {
+                _previewError.value = appContext.getString(R.string.reader_tts_unavailable)
+                stopPreviewInternal()
+            }
             _state.value = SpeechState.Unavailable
             return
         }
@@ -909,12 +761,12 @@ class ArticleSpeechController(
                     }
                     isInitialized = true
                     attachListener()
-                    refreshAvailableSystemVoices()
+                    refreshAvailableSystemVoices(allowRetry = true)
                     if (pendingPreviewText != null && pendingPreviewVoiceId != null) {
                         speakPendingPreview()
                     } else if (pendingStart && fullText.isNotEmpty()) {
                         pendingStart = false
-                        applySelectedVoiceToTts(tts)
+                        applyVoiceIdToTts(tts!!, selectedVoiceId)
                         beginSpeakingFromCurrentOffset()
                     } else if (_state.value is SpeechState.Initializing) {
                         _state.value = SpeechState.Idle
@@ -983,35 +835,40 @@ class ArticleSpeechController(
         }
 
         val defaultVoice: Voice? = runCatching { engine.defaultVoice }.getOrNull()
-        if (defaultVoice != null && !defaultVoice.isNetworkConnectionRequired) {
+        if (defaultVoice != null) {
             runCatching { engine.voice = defaultVoice }
             if (!languageAccepted) languageAccepted = true
-        } else {
-            val localBestVoice = runCatching {
-                val voices = engine.voices.orEmpty()
-                voices
-                    .filter { !it.isNetworkConnectionRequired && it.locale.language == locale.language }
-                    .maxByOrNull { it.quality }
-                    ?: voices.firstOrNull { !it.isNetworkConnectionRequired }
-            }.getOrNull()
-            if (localBestVoice != null) {
-                runCatching { engine.voice = localBestVoice }
-                if (!languageAccepted) languageAccepted = true
-            }
         }
         // Even if setLanguage reported missing data, some OEM engines still synthesize via default voice.
         return languageAccepted || defaultVoice != null
     }
 
-    private fun refreshAvailableSystemVoices() {
+    private fun refreshAvailableSystemVoices(allowRetry: Boolean) {
         val engine = tts ?: return
-        val voices = runCatching { engine.voices.orEmpty() }.getOrDefault(emptyList())
-        _availableSystemVoices.value = ReaderVoices.fromAndroidVoices(voices)
-    }
-
-    private fun applySelectedVoiceToTts(engine: TextToSpeech?) {
-        if (engine == null) return
-        applyVoiceIdToTts(engine, selectedVoiceId)
+        val generation = initGeneration
+        voiceQueryExecutor.execute {
+            val defaultVoice = runCatching { engine.defaultVoice }.getOrNull()
+            val rawVoices = runCatching { engine.voices.orEmpty() }.getOrDefault(emptyList())
+            val effectiveVoices = if (rawVoices.isEmpty() && defaultVoice != null) {
+                listOf(defaultVoice)
+            } else {
+                rawVoices
+            }
+            val mapped = ReaderVoices.fromAndroidVoices(
+                voices = effectiveVoices,
+                defaultVoiceName = defaultVoice?.name,
+            )
+            mainHandler.post {
+                if (isReleased || generation != initGeneration) return@post
+                _availableSystemVoices.value = mapped
+                if (mapped.isEmpty() && allowRetry && !hasRetriedVoiceQuery) {
+                    hasRetriedVoiceQuery = true
+                    mainHandler.postDelayed(retryVoiceQueryRunnable, VOICE_RETRY_DELAY_MS)
+                } else {
+                    _voicesLoaded.value = true
+                }
+            }
+        }
     }
 
     private fun applyVoiceIdToTts(engine: TextToSpeech, voiceId: String) {
@@ -1021,13 +878,15 @@ class ArticleSpeechController(
                     engine.voices.orEmpty().firstOrNull { it.name == parsed.voiceName }
                 }.getOrNull()
                 if (match != null) {
+                    match.locale?.let { locale ->
+                        runCatching { engine.setLanguage(locale) }
+                    }
                     runCatching { engine.voice = match }
                 } else {
                     configureTtsEngine()
                 }
             }
-            ParsedVoiceSelection.SystemDefault,
-            is ParsedVoiceSelection.Gemini -> {
+            ParsedVoiceSelection.SystemDefault -> {
                 configureTtsEngine()
             }
         }
@@ -1109,7 +968,7 @@ class ArticleSpeechController(
                     }
                     completedUtterancesInRun++
                     if (completedUtterancesInRun >= totalUtterancesInRun) {
-                        handleNaturalCompletion()
+                        stopAndResetInternal()
                     }
                 }
             }
@@ -1163,43 +1022,9 @@ class ArticleSpeechController(
         _state.value = SpeechState.Error()
     }
 
-    private fun handleNaturalCompletion() {
-        val callback = onNaturalCompletion
-        if (keepSessionAliveOnNaturalCompletion && callback != null) {
-            stopFallbackTimer()
-            sessionId = ""
-            activeUtteranceId = ""
-            currentCharOffset = 0
-            currentHighlightStart = -1
-            currentHighlightEnd = -1
-            _state.value = SpeechState.Idle
-            callback()
-        } else {
-            stopAndResetInternal()
-            callback?.invoke()
-        }
-    }
-
-    /**
-     * Publishes metadata and buffering state on the active MediaSession while preparing the next
-     * briefing track (e.g., generating its summary) so lock-screen and headset controls stay alive.
-     */
-    fun showPreparingMetadata(title: String, subtitle: String) {
-        mainHandler.post {
-            currentTitle = title
-            currentPublisher = subtitle.ifBlank { appContext.getString(R.string.app_name) }
-            ensureMediaSession()
-            updateMediaMetadata()
-            updateMediaSessionState(PlaybackState.STATE_BUFFERING, 0f)
-            updateNotification(isPlaying = true)
-        }
-    }
-
     private fun scheduleFallbackWordTimer() {
         stopFallbackTimer()
         if (activeWordRanges.size <= 1) return
-        // Give real onRangeStart callbacks a brief head start; if the OEM engine never sends them,
-        // advance smoothly word-by-word using length-weighted durations.
         activeWordIndex = 1
         val initialDelay = if (engineReportsWordRanges) 450L else 260L
         mainHandler.postDelayed(fallbackWordRunnable, initialDelay)
@@ -1265,7 +1090,6 @@ class ArticleSpeechController(
                 } else {
                     sub.trim()
                 }.also {
-                    // Keep exact offset aligned to the first spoken character.
                     if (sub.isNotBlank()) {
                         val utteranceId = "$sessionId|${chunk.startOffset + actualStart + leadingTrim}"
                         utteranceTextById[utteranceId] = (chunk.startOffset + actualStart + leadingTrim) to it
@@ -1323,16 +1147,7 @@ class ArticleSpeechController(
                         pause()
                     }
 
-                    override fun onSkipToNext() {
-                        onSkipNext?.invoke()
-                    }
-
-                    override fun onSkipToPrevious() {
-                        onSkipPrevious?.invoke()
-                    }
-
                     override fun onStop() {
-                        onMediaStopRequested?.invoke()
                         stopAndReset()
                     }
                 })
@@ -1381,16 +1196,10 @@ class ArticleSpeechController(
         val session = mediaSession ?: return
         val estimatedDurationMs = estimateDurationMillis(fullText.length)
         val positionMs = (estimatedDurationMs * progress.coerceIn(0f, 1f)).toLong()
-        var actions = PlaybackState.ACTION_PLAY or
+        val actions = PlaybackState.ACTION_PLAY or
             PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_PLAY_PAUSE or
             PlaybackState.ACTION_STOP
-        if (onSkipNext != null) {
-            actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
-        }
-        if (onSkipPrevious != null) {
-            actions = actions or PlaybackState.ACTION_SKIP_TO_PREVIOUS
-        }
 
         val state = PlaybackState.Builder()
             .setActions(actions)
@@ -1428,9 +1237,8 @@ class ArticleSpeechController(
         val playPauseIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val playPauseLabel = appContext.getString(if (isPlaying) R.string.reader_pause else R.string.reader_resume)
         val stopLabel = appContext.getString(R.string.reader_stop)
-        val hasNext = onSkipNext != null
 
-        val builder = Notification.Builder(appContext, MEDIA_CHANNEL_ID)
+        val notification = Notification.Builder(appContext, MEDIA_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(currentTitle)
             .setContentText(currentPublisher)
@@ -1439,37 +1247,15 @@ class ArticleSpeechController(
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(Notification.Action.Builder(playPauseIcon, playPauseLabel, playPauseIntent).build())
-
-        if (hasNext) {
-            val nextIntent = PendingIntent.getBroadcast(
-                appContext,
-                4,
-                Intent(ACTION_NEXT).setPackage(appContext.packageName),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            builder.addAction(
-                Notification.Action.Builder(
-                    android.R.drawable.ic_media_next,
-                    appContext.getString(R.string.briefing_next),
-                    nextIntent,
-                ).build()
-            )
-            builder.addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, stopLabel, stopIntent).build())
-            builder.setStyle(
-                Notification.MediaStyle()
-                    .setMediaSession(session.sessionToken)
-                    .setShowActionsInCompactView(0, 1, 2)
-            )
-        } else {
-            builder.addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, stopLabel, stopIntent).build())
-            builder.setStyle(
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, stopLabel, stopIntent).build())
+            .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(session.sessionToken)
                     .setShowActionsInCompactView(0, 1)
             )
-        }
+            .build()
 
-        runCatching { notificationManager.notify(NOTIFICATION_ID, builder.build()) }
+        runCatching { notificationManager.notify(NOTIFICATION_ID, notification) }
     }
 
     private fun cancelNotification() {
@@ -1501,8 +1287,6 @@ class ArticleSpeechController(
         if (receiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(ACTION_PLAY_PAUSE)
-            addAction(ACTION_NEXT)
-            addAction(ACTION_PREVIOUS)
             addAction(ACTION_STOP)
             addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         }
@@ -1549,13 +1333,10 @@ class ArticleSpeechController(
         private const val MEDIA_CHANNEL_ID = "dayfeed_media_playback"
         private const val NOTIFICATION_ID = 4102
         private const val INIT_TIMEOUT_MS = 8_000L
+        private const val VOICE_RETRY_DELAY_MS = 450L
         private const val DEFAULT_SPEECH_RATE = 1.0f
-        private const val GEMINI_FIRST_CHUNK_CHARS = 180
-        private const val GEMINI_CHUNK_CHARS = 480
         private const val PREVIEW_UTTERANCE_PREFIX = "preview|"
         private const val ACTION_PLAY_PAUSE = "com.example.action.DAYFEED_MEDIA_PLAY_PAUSE"
-        private const val ACTION_NEXT = "com.example.action.DAYFEED_MEDIA_NEXT"
-        private const val ACTION_PREVIOUS = "com.example.action.DAYFEED_MEDIA_PREVIOUS"
         private const val ACTION_STOP = "com.example.action.DAYFEED_MEDIA_STOP"
     }
 }
