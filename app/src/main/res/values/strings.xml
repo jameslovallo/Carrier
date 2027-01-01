@@ -33,7 +33,9 @@
     <string name="feed_empty_unconfigured_subtitle">Sign in to your FreshRSS server to sync your unread articles here.</string>
     <string name="feed_open_settings">Open settings</string>
     <string name="feed_empty_caught_up_title">All caught up</string>
-    <string name="feed_empty_caught_up_subtitle">Pull down to check for new stories.</string>
+    <string name="feed_empty_caught_up_subtitle">Pull up to check for new stories.</string>
+    <string name="feed_pull_refresh_keep">Pull up for new stories</string>
+    <string name="feed_pull_refresh_release">Release to refresh</string>
     <string name="feed_action_save">Save for later</string>
     <string name="feed_action_unpin">Remove from saved</string>
     <string name="saved_title">Saved</string>

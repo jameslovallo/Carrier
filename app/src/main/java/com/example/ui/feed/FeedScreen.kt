@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,9 +77,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -92,7 +98,9 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -213,6 +221,11 @@ fun FeedScreen(
 
     val backgroundColor = MaterialTheme.colorScheme.background
 
+    val onTriggerRefresh = {
+        userScrolledAwayFromTop = false
+        viewModel.refresh(clearSessionRead = true)
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = backgroundColor,
@@ -227,10 +240,7 @@ fun FeedScreen(
         Box(modifier = Modifier.fillMaxSize()) {
             PullToRefreshBox(
                 isRefreshing = uiState.isRefreshing,
-                onRefresh = {
-                    userScrolledAwayFromTop = false
-                    viewModel.refresh(clearSessionRead = true)
-                },
+                onRefresh = onTriggerRefresh,
                 state = pullState,
                 modifier = Modifier
                     .fillMaxSize()
@@ -281,84 +291,104 @@ fun FeedScreen(
                     }
 
                     uiState.hasLoadedInitialState && uiState.articles.isEmpty() && uiState.isConfigured && !uiState.isRefreshing -> {
-                        LazyColumn(
+                        PullUpToRefreshBox(
+                            isRefreshing = uiState.isRefreshing,
+                            onRefresh = onTriggerRefresh,
+                            navBarBottom = navBarBottom,
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            item {
-                                EmptyFeedState(
-                                    title = stringResource(R.string.feed_empty_caught_up_title),
-                                    subtitle = stringResource(R.string.feed_empty_caught_up_subtitle),
-                                    actionLabel = null,
-                                    onAction = null,
-                                    topPadding = headerHeightDp + 32.dp,
-                                    bottomPadding = navBarBottom + 32.dp,
-                                    modifier = Modifier.fillParentMaxSize(),
-                                )
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                item {
+                                    EmptyFeedState(
+                                        title = stringResource(R.string.feed_empty_caught_up_title),
+                                        subtitle = stringResource(R.string.feed_empty_caught_up_subtitle),
+                                        actionLabel = null,
+                                        onAction = null,
+                                        topPadding = headerHeightDp + 32.dp,
+                                        bottomPadding = navBarBottom + 32.dp,
+                                        modifier = Modifier.fillParentMaxSize(),
+                                    )
+                                }
                             }
                         }
                     }
 
                     else -> {
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val trailingSpacerHeight = maxHeight
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .testTag("article_list"),
-                                contentPadding = PaddingValues(
-                                    top = (headerHeightDp - 16.dp).coerceAtLeast(0.dp),
-                                    bottom = navBarBottom + 32.dp,
-                                ),
-                                verticalArrangement = Arrangement.Top,
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                            val endCaughtUpHeight = (maxHeight - navBarBottom - 32.dp).coerceAtLeast(240.dp)
+                            PullUpToRefreshBox(
+                                isRefreshing = uiState.isRefreshing,
+                                onRefresh = onTriggerRefresh,
+                                navBarBottom = navBarBottom,
+                                modifier = Modifier.fillMaxSize(),
                             ) {
-                                itemsIndexed(
-                                    items = uiState.articles,
-                                    key = { _, it -> it.id },
-                                ) { index, article ->
-                                    val isSessionRead = !article.isSaved &&
-                                        article.id in uiState.sessionMarkedReadIds
-                                    Column(
-                                        modifier = Modifier
-                                            .widthIn(max = 640.dp)
-                                            .fillMaxWidth(),
-                                    ) {
-                                        SwipeableArticleRow(
-                                            article = article,
-                                            isDimmed = isSessionRead,
-                                            onOpen = {
-                                                if (listState.firstVisibleItemIndex > 0 ||
-                                                    listState.firstVisibleItemScrollOffset > 0
-                                                ) {
-                                                    userScrolledAwayFromTop = true
-                                                }
-                                                viewModel.setReadingQueue(uiState.articles)
-                                                onOpenArticle(article.id)
-                                            },
-                                            onToggleSave = { viewModel.toggleSaved(article.id) },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                        if (index < uiState.articles.lastIndex) {
-                                            HorizontalDivider(
-                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 16.dp),
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("article_list"),
+                                    contentPadding = PaddingValues(
+                                        top = (headerHeightDp - 16.dp).coerceAtLeast(0.dp),
+                                        bottom = navBarBottom + 32.dp,
+                                    ),
+                                    verticalArrangement = Arrangement.Top,
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    itemsIndexed(
+                                        items = uiState.articles,
+                                        key = { _, it -> it.id },
+                                    ) { index, article ->
+                                        val isSessionRead = !article.isSaved &&
+                                            article.id in uiState.sessionMarkedReadIds
+                                        Column(
+                                            modifier = Modifier
+                                                .widthIn(max = 640.dp)
+                                                .fillMaxWidth(),
+                                        ) {
+                                            SwipeableArticleRow(
+                                                article = article,
+                                                isDimmed = isSessionRead,
+                                                onOpen = {
+                                                    if (listState.firstVisibleItemIndex > 0 ||
+                                                        listState.firstVisibleItemScrollOffset > 0
+                                                    ) {
+                                                        userScrolledAwayFromTop = true
+                                                    }
+                                                    viewModel.setReadingQueue(uiState.articles)
+                                                    onOpenArticle(article.id)
+                                                },
+                                                onToggleSave = { viewModel.toggleSaved(article.id) },
+                                                modifier = Modifier.fillMaxWidth(),
                                             )
+                                            if (index < uiState.articles.lastIndex) {
+                                                HorizontalDivider(
+                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 16.dp),
+                                                )
+                                            }
                                         }
                                     }
-                                }
 
-                                // One full viewport of trailing space so even the last article can scroll past the top to be marked read.
-                                if (uiState.articles.isNotEmpty()) {
-                                    item(key = "feed_end_spacer") {
-                                        Spacer(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(trailingSpacerHeight)
-                                                .testTag("feed_end_spacer"),
-                                        )
+                                    // Caught-up screen occupying one trailing viewport so even the last article can scroll past the top to be marked read.
+                                    if (uiState.articles.isNotEmpty()) {
+                                        item(key = "feed_end_spacer") {
+                                            EmptyFeedState(
+                                                title = stringResource(R.string.feed_empty_caught_up_title),
+                                                subtitle = stringResource(R.string.feed_empty_caught_up_subtitle),
+                                                actionLabel = null,
+                                                onAction = null,
+                                                topPadding = headerHeightDp,
+                                                bottomPadding = 0.dp,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(endCaughtUpHeight)
+                                                    .testTag("feed_end_spacer"),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -801,3 +831,190 @@ private fun EmptyFeedState(
         }
     }
 }
+
+@Composable
+private fun PullUpToRefreshBox(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    navBarBottom: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentIsRefreshing by rememberUpdatedState(isRefreshing)
+    val currentOnRefresh by rememberUpdatedState(onRefresh)
+
+    val pullOffsetPx = remember { Animatable(0f) }
+    val pullThresholdPx = with(density) { 88.dp.toPx() }
+    val maxPullPx = pullThresholdPx * 1.45f
+
+    val isPullPastThreshold by remember(pullThresholdPx) {
+        derivedStateOf { pullOffsetPx.value >= pullThresholdPx }
+    }
+    val pullProgress by remember(pullThresholdPx) {
+        derivedStateOf { (pullOffsetPx.value / pullThresholdPx).coerceIn(0f, 1f) }
+    }
+
+    LaunchedEffect(isPullPastThreshold) {
+        if (isPullPastThreshold && !currentIsRefreshing) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+
+    val pullUpConnection = remember(pullThresholdPx, maxPullPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    available.y > 0f &&
+                    pullOffsetPx.value > 0f
+                ) {
+                    val consumed = available.y.coerceAtMost(pullOffsetPx.value)
+                    coroutineScope.launch {
+                        pullOffsetPx.snapTo((pullOffsetPx.value - consumed).coerceAtLeast(0f))
+                    }
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (currentIsRefreshing) return Offset.Zero
+                if (source == NestedScrollSource.UserInput && available.y < 0f) {
+                    val resistance = if (pullOffsetPx.value >= pullThresholdPx) 0.24f else 0.48f
+                    val next = (pullOffsetPx.value + (-available.y) * resistance)
+                        .coerceIn(0f, maxPullPx)
+                    coroutineScope.launch {
+                        pullOffsetPx.snapTo(next)
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullOffsetPx.value <= 0f) return Velocity.Zero
+                val shouldRefresh = pullOffsetPx.value >= pullThresholdPx && !currentIsRefreshing
+                if (shouldRefresh) {
+                    currentOnRefresh()
+                }
+                pullOffsetPx.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+                return available
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier.nestedScroll(pullUpConnection),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = -pullOffsetPx.value * 0.45f
+                },
+        ) {
+            content()
+        }
+
+        if (pullOffsetPx.value > 1f) {
+            PullUpToRefreshIndicator(
+                progress = pullProgress,
+                isPastThreshold = isPullPastThreshold,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = navBarBottom + 20.dp)
+                    .graphicsLayer {
+                        alpha = (pullProgress * 1.4f).coerceIn(0f, 1f)
+                        translationY = (1f - pullProgress) * 28f
+                    }
+                    .testTag("feed_pull_up_indicator"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PullUpToRefreshIndicator(
+    progress: Float,
+    isPastThreshold: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor by animateColorAsState(
+        targetValue = if (isPastThreshold) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        label = "pull_refresh_container",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isPastThreshold) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        label = "pull_refresh_content",
+    )
+
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(24.dp),
+        tonalElevation = 4.dp,
+        shadowElevation = 2.dp,
+        modifier = modifier.widthIn(max = 360.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(2.dp),
+            ) {
+                CircularProgressIndicator(
+                    progress = { progress },
+                    strokeWidth = 2.dp,
+                    color = contentColor,
+                    trackColor = contentColor.copy(alpha = 0.2f),
+                    modifier = Modifier
+                        .size(28.dp)
+                        .graphicsLayer {
+                            val scale = 0.9f + progress * 0.1f
+                            scaleX = scale
+                            scaleY = scale
+                        },
+                )
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+
+            Text(
+                text = stringResource(
+                    if (isPastThreshold) R.string.feed_pull_refresh_release else R.string.feed_pull_refresh_keep
+                ),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
